@@ -1042,3 +1042,18 @@ async fn conflict_without_a_listed_resource_keeps_the_conflict() {
     assert_contains(&msg, "409 Conflict - Client app already exists");
     assert_contains(&msg, "Hint:");
 }
+
+#[tokio::test]
+async fn conflict_adoption_updates_the_existing_resource() {
+    let url = conflict_server(
+        (200, json!([{"id": "c1", "clientId": "app"}])),
+        (204, json!({})),
+    )
+    .await;
+    let dir = tempdir().unwrap();
+    write(&dir.path().join("clients/app.yaml"), "clientId: app\n");
+    let c = client(url);
+    apply::generic::apply_resources::<ClientRepresentation>(ctx(&c, dir.path()))
+        .await
+        .unwrap();
+}
