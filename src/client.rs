@@ -1833,9 +1833,15 @@ impl KeycloakResourceMapping for GroupRepresentation {
     }
 }
 
-#[cfg(not(tarpaulin_include))]
 #[async_trait]
-impl KeycloakResourceMapping for IdentityProviderRepresentation {}
+impl KeycloakResourceMapping for IdentityProviderRepresentation {
+    /// `types` is computed by the server (Keycloak 26.5+): never written back to the file.
+    fn prepare_enriched(&self, enriched: &mut Self) {
+        if !self.extra.contains_key("types") {
+            enriched.extra.remove("types");
+        }
+    }
+}
 
 #[async_trait]
 impl KeycloakResourceMapping for RequiredActionProviderRepresentation {

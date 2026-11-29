@@ -574,3 +574,105 @@ async fn test_run_app_plan_checks_the_keycloak_version() -> Result<()> {
     );
     Ok(())
 }
+
+/// A workspace exported from Keycloak 24 with a client that lacks the `basic` scope.
+fn keycloak_24_workspace() -> tempfile::TempDir {
+    let dir = tempdir().unwrap();
+    let realm = dir.path().join("test-realm");
+    std::fs::create_dir_all(realm.join("clients")).unwrap();
+    std::fs::write(
+        dir.path().join(kaji::version::WORKSPACE_FILE),
+        "format: 1\nkeycloakVersion: 24.0.5\n",
+    )
+    .unwrap();
+    std::fs::write(
+        realm.join("realm.yaml"),
+        "realm: test-realm\nenabled: true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        realm.join("clients/app.yaml"),
+        "clientId: app\ndefaultClientScopes:\n- email\n- profile\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn test_run_app_migrate() -> Result<()> {
+    let _lock = RUN_APP_TEST_MUTEX.lock().await;
+    let dir = keycloak_24_workspace();
+    let workspace = dir.path().to_string_lossy().to_string();
+
+    // Without --to nor a server there is no target version.
+    let cli = Cli::try_parse_from_with_sources(["kaji", "migrate", "-w", &workspace, "-y"])?;
+    let err = run_app(cli).await.unwrap_err();
+    assert!(
+        kaji::utils::ui::format_error(&err).contains("pass --to <version>"),
+        "{err:#}"
+    );
+
+    let cli = Cli::try_parse_from_with_sources([
+        "kaji", "migrate", "-w", &workspace, "--to", "26.8.2", "-y",
+    ])?;
+    run_app(cli).await?;
+    let app = std::fs::read_to_string(dir.path().join("test-realm/clients/app.yaml"))?;
+    assert!(app.contains("- basic"), "{app}");
+    let meta = kaji::version::WorkspaceMeta::read(dir.path())
+        .await?
+        .unwrap();
+    assert_eq!(
+        meta.keycloak_version,
+        Some(kaji::version::KeycloakVersion::new(26, 8, 2))
+    );
+
+    let cli =
+        Cli::try_parse_from_with_sources(["kaji", "migrate", "-w", &workspace, "--to", "x", "-y"])?;
+    assert!(format!("{:#}", run_app(cli).await.unwrap_err()).contains("Invalid --to"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_run_app_plan_requires_pending_migrations() -> Result<()> {
+    let _lock = RUN_APP_TEST_MUTEX.lock().await;
+    use common::start_mock_server;
+    let mock_url = start_mock_server().await;
+    let dir = keycloak_24_workspace();
+    let workspace = dir.path().to_string_lossy().to_string();
+    let plan = |extra: &'static [&'static str]| {
+        let mut args = vec![
+            "kaji",
+            "plan",
+            "-w",
+            &workspace,
+            "--server",
+            &mock_url,
+            "--client-secret",
+            "secret",
+            "--realms",
+            "test-realm",
+        ];
+        args.extend_from_slice(extra);
+        Cli::try_parse_from_with_sources(args)
+    };
+    let err = run_app(plan(&[])?).await.unwrap_err();
+    let msg = kaji::utils::ui::format_error(&err);
+    assert!(msg.contains("need migrating (basic-client-scope)"), "{msg}");
+    assert!(msg.contains("kaji migrate --to 26.8.2"), "{msg}");
+
+    // `kaji migrate` with the server's version as target, then plan runs.
+    let cli = Cli::try_parse_from_with_sources([
+        "kaji",
+        "migrate",
+        "-w",
+        &workspace,
+        "--server",
+        &mock_url,
+        "--client-secret",
+        "secret",
+        "-y",
+    ])?;
+    run_app(cli).await?;
+    run_app(plan(&[])?).await?;
+    Ok(())
+}

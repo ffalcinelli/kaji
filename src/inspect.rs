@@ -5,7 +5,7 @@ use crate::models::{
     IdentityProviderRepresentation, KeycloakResource, RequiredActionProviderRepresentation,
     ResourceMeta, RoleRepresentation, UserRepresentation,
 };
-use crate::utils::to_sorted_yaml_with_secrets;
+use crate::utils::to_export_yaml;
 use crate::utils::ui::{CHECK, SEARCH, SUCCESS, Ui, WARN};
 use anyhow::{Context, Result};
 use console::style;
@@ -302,9 +302,11 @@ where
             let path = target_dir.join(filename);
             let mut local_secrets = BTreeMap::new();
             let prefix = format!("realm_{}_{}", realm_name, T::SECRET_PREFIX);
-            let yaml = to_sorted_yaml_with_secrets(&res, &prefix, &mut local_secrets).context(
-                format!("Failed to serialize {} {}", T::LABEL, res.get_name()),
-            )?;
+            let yaml = to_export_yaml(&res, &prefix, &mut local_secrets).context(format!(
+                "Failed to serialize {} {}",
+                T::LABEL,
+                res.get_name()
+            ))?;
             all_secrets.lock().await.extend(local_secrets);
             write_if_changed_with_mutex(&path, &yaml, yes, prompt_mutex, ui).await
         });
@@ -360,9 +362,13 @@ async fn inspect_realm(
                 .await
                 .context("Failed to fetch the realm settings")?;
             realm.clear_metadata();
+            // Exported to identity-providers/ instead (Keycloak 24-25 return them here too).
+            for key in crate::models::REALM_KEYS_MANAGED_ELSEWHERE {
+                realm.extra.remove(*key);
+            }
             let mut local_secrets = BTreeMap::new();
             let realm_prefix = format!("realm_{}", realm_name);
-            let realm_yaml = to_sorted_yaml_with_secrets(&realm, &realm_prefix, &mut local_secrets)
+            let realm_yaml = to_export_yaml(&realm, &realm_prefix, &mut local_secrets)
                 .context("Failed to serialize the realm settings")?;
             all_secrets.lock().await.extend(local_secrets);
 
@@ -484,7 +490,7 @@ async fn inspect_client_roles(
             role.clear_metadata();
             let mut local_secrets = BTreeMap::new();
             let prefix = format!("realm_{}_client_{}_role", realm_name, client_id);
-            let yaml = to_sorted_yaml_with_secrets(&role, &prefix, &mut local_secrets)
+            let yaml = to_export_yaml(&role, &prefix, &mut local_secrets)
                 .with_context(|| format!("Failed to serialize {}", label))?;
             all_secrets.lock().await.extend(local_secrets);
             let path = dir.join(format!("{}.yaml", sanitize(&role.name)));

@@ -1101,3 +1101,43 @@ async fn conflict_adoption_updates_the_existing_resource() {
         .await
         .unwrap();
 }
+
+/// Keycloak 24-25 also return identity providers in the realm representation: they are exported
+/// to identity-providers/ only, never duplicated into realm.yaml.
+#[tokio::test]
+async fn inspect_keeps_identity_providers_out_of_realm_yaml() {
+    let c = client(
+        start(vec![
+            (
+                "GET /admin/realms/r",
+                200,
+                json!({"realm": "r", "enabled": true,
+                       "identityProviders": [{"alias": "corp", "providerId": "oidc"}],
+                       "identityProviderMappers": [],
+                       "defaultRole": {"id": "dr", "containerId": "c", "name": "default-roles-r"}}),
+            ),
+            (
+                "GET /admin/realms/r/identity-provider/instances",
+                200,
+                json!([{"alias": "corp", "providerId": "oidc", "internalId": "i1"}]),
+            ),
+        ])
+        .await,
+    );
+    let dir = tempdir().unwrap();
+    kaji::inspect::run_with_ui(
+        &c,
+        dir.path().to_path_buf(),
+        &["r".to_string()],
+        true,
+        Arc::new(MockUi::new()),
+    )
+    .await
+    .unwrap();
+    let realm = fs::read_to_string(dir.path().join("r/realm.yaml")).unwrap();
+    assert!(!realm.contains("identityProvider"), "{realm}");
+    // Nested server IDs are not exported either.
+    assert!(realm.contains("name: default-roles-r"), "{realm}");
+    assert!(!realm.contains("containerId"), "{realm}");
+    assert!(dir.path().join("r/identity-providers/corp.yaml").exists());
+}

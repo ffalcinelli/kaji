@@ -247,6 +247,28 @@ pub enum Commands {
         #[arg(long, short = 'v', default_value = "false")]
         verbose: bool,
     },
+    /// Rewrite workspace files for a newer Keycloak version (as Keycloak's own upgrade would)
+    Migrate {
+        /// Workspace directory containing configuration files
+        #[arg(long, short = 'w')]
+        workspace: Option<PathBuf>,
+
+        /// Keycloak version to migrate to (default: the server's version)
+        #[arg(long)]
+        to: Option<String>,
+
+        /// Keycloak version the files were written for (default: kaji.workspace.yaml)
+        #[arg(long)]
+        from: Option<String>,
+
+        /// Show the changes without writing them
+        #[arg(long, default_value = "false")]
+        dry_run: bool,
+
+        /// Skip confirmation prompt
+        #[arg(long, short = 'y', default_value = "false")]
+        yes: bool,
+    },
     /// Interactive CLI mode to generate local configuration
     Cli {
         /// Workspace directory for configuration files

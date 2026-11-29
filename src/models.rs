@@ -146,6 +146,10 @@ pub struct RealmRepresentation {
     pub extra: HashMap<String, Value>,
 }
 
+/// Realm keys Keycloak 24-25 include in `GET /realms/{realm}` although kaji manages them in their
+/// own directories (`identity-providers/`). Keycloak 26 no longer returns them.
+pub const REALM_KEYS_MANAGED_ELSEWHERE: &[&str] = &["identityProviders", "identityProviderMappers"];
+
 impl std::fmt::Debug for RealmRepresentation {
     /// `extra` holds the whole realm (including e.g. `smtpServer.password`): only list its keys.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -271,6 +275,8 @@ impl_keycloak_resource!(
     has_id = |self| self.internal_id.is_some(),
     clear_metadata = |self| {
         self.internal_id = None;
+        // Computed by Keycloak 26.5+ from the provider (`USER_AUTHENTICATION`, ...).
+        self.extra.remove("types");
     }
 );
 

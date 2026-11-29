@@ -1,0 +1,56 @@
+{
+    "realm": "mig",
+    "enabled": true,
+    "displayName": "Migration probe",
+    "clients": [
+        {
+            "clientId": "app",
+            "publicClient": false,
+            "secret": "s3cr3t",
+            "redirectUris": [
+                "https://app/*"
+            ],
+            "standardFlowEnabled": true,
+            "serviceAccountsEnabled": true
+        }
+    ],
+    "identityProviders": [
+        {
+            "alias": "corp",
+            "providerId": "oidc",
+            "enabled": true,
+            "config": {
+                "clientId": "kc",
+                "clientSecret": "x",
+                "authorizationUrl": "https://idp/auth",
+                "tokenUrl": "https://idp/token",
+                "hideOnLoginPage": "true",
+                "syncMode": "IMPORT"
+            }
+        }
+    ],
+    "groups": [
+        {
+            "name": "staff"
+        }
+    ],
+    "users": [
+        {
+            "username": "alice",
+            "enabled": true,
+            "email": "alice@example.com",
+            "firstName": "A",
+            "lastName": "L",
+            "groups": [
+                "/staff"
+            ]
+        }
+    ],
+    "roles": {
+        "realm": [
+            {
+                "name": "reader"
+            }
+        ]
+    }
+}
