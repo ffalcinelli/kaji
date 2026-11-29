@@ -227,7 +227,7 @@ allow_insecure_http = false
 
 Profiles accept `auth_realm` and `allow_insecure_http` as well.
 
-`kaji` refreshes its admin access token automatically during long runs, retries transient Keycloak responses (HTTP 429/502/503/504, honoring `Retry-After`), and fetches paginated lists such as users completely.
+`kaji` refreshes its admin access token automatically during long runs, retries transient Keycloak responses (HTTP 429/503, honoring `Retry-After`; HTTP 502/504 and connection errors only for requests that are safe to repeat, never a POST that may already have been processed), and fetches paginated lists such as users completely.
 
 #### Precedence / Priority Rules
 When resolving settings, `kaji` merges settings from different sources in the following priority order (highest to lowest):

@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Security
+- **No retried POST/DELETE after gateway errors**: HTTP 502/504 and connection failures are only retried for idempotent requests (GET, HEAD, PUT). A gateway error may arrive after Keycloak processed the request, and repeating a POST could e.g. add a flow execution twice. 429/503 are still retried for every method.
+- **No insecure HTTP client fallback**: when the HTTP client cannot be built, requests fail with the reason instead of falling back to a client without the HTTPS-only policy and timeout.
+- **Dependency updates**: `rustls` 0.23.46 (RUSTSEC-2026-0346 to -0349), `rustls-webpki`, `webpki-roots` and `tokio` (#243, #244); `quinn-udp` 0.5.16 (RUSTSEC-2026-0538) and `url` 2.5.9 (RUSTSEC-2026-0592).
+- **Secrets file isolation**: a `.secrets` file in the current directory no longer pollutes the process environment (#244).
+
+### Fixed
+- **Cross-realm cache leak**: realm clients cloned from one client shared the resource cache, so a run with several realms could read another realm's authentication flows and authenticator configs.
+- **409 auto-adoption errors**: when a create answers 409 and adopting the existing resource fails, the lookup or update error is reported instead of only the original conflict. A conflict with a resource Keycloak does not list (e.g. a user with the same email) explains itself with a hint.
+- **Profile and config lookup**: `profiles/<name>.yml` and `.kaji.toml` are only tried when the preferred file is missing; I/O errors such as permission problems are reported instead of being skipped.
+- **Reliable reconciliation verified against Keycloak 26.8.0** (#238): realm creation, required action registration, flow execution reconciliation, sub-flow discovery, authenticator configs, user/group pagination, relationship management, token refresh, request retries and `--prune` protection of built-in resources.
+- Interactive "Show Full Diff" respects partial updates, client role diffs are normalized, and `realm.yml` is supported everywhere (#244).
+- Secrets files are no longer silently treated as empty on I/O errors (#241).
+
+### Added
+- **Explicit errors** (#245): typed `HttpError`s name the method and URL of every failed request, independent failures are aggregated and rendered as a tree with hints, and `validate` reports every problem at once with its file.
+- `validate` checks client roles under `clients/<clientId>/roles/` and duplicate identities across files (#244).
+- Release workflow publishes to crates.io with trusted publishing (#242).
+
+### Changed
+- Fewer allocations when extracting and masking secrets (#237).
+- Colorized UI messages, including "Aborted" and "No changes" (#235, #236).
+- CI runs Clippy on all targets (tests and benches included).
+- Tests no longer mutate the process environment (`init::run_with_env` takes the environment defaults explicitly).
+
 ## [0.0.4] - 2026-09-24
 ### Security
 - **TOCTOU Vulnerability Fixes & Filesystem Hardening**: Removed redundant `fs::try_exists` checks across all file read, directory creation, and file deletion operations in favor of direct operations with explicit `ErrorKind::NotFound` matching, eliminating race conditions.

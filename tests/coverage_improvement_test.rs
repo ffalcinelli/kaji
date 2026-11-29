@@ -1184,16 +1184,17 @@ async fn test_apply_authenticator_configs_missing_execution() {
 }
 
 #[tokio::test]
-async fn test_cli_run_kaji_test_env() {
-    unsafe {
-        std::env::set_var("KAJI_TEST", "1");
-    }
+async fn test_cli_run_exits_from_the_menu() {
+    // Drives the real menu loop ("Exit" is the last entry) instead of mutating the process
+    // environment, which races with tests running in parallel threads.
     let ui = MockUi::default();
-    let res = kaji::cli::run(PathBuf::from("/tmp"), &ui).await;
-    unsafe {
-        std::env::remove_var("KAJI_TEST");
-    }
-    assert!(res.is_ok());
+    ui.selects.lock().unwrap().push(8);
+    let dir = tempdir().unwrap();
+    kaji::cli::run(dir.path().to_path_buf(), &ui).await.unwrap();
+    assert!(
+        ui.selects.lock().unwrap().is_empty(),
+        "the menu was not shown"
+    );
 }
 
 #[tokio::test]

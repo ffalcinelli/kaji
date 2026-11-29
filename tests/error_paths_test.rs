@@ -949,3 +949,96 @@ async fn inspect_names_an_unreadable_secrets_file() {
         "Failed to read secrets file",
     );
 }
+
+// --- 409 auto-adoption ----------------------------------------------------------------------
+
+/// Server where the client `app` is not listed at first, creating it answers 409, and the
+/// follow-up listing and adoption update answer `relisted` and `put`.
+async fn conflict_server(relisted: (u16, Value), put: (u16, Value)) -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let lists = Arc::new(AtomicUsize::new(0));
+    let app =
+        axum::Router::new()
+            .route(
+                "/admin/realms/r/clients",
+                axum::routing::get(move || {
+                    let lists = Arc::clone(&lists);
+                    let relisted = relisted.clone();
+                    async move {
+                        if lists.fetch_add(1, Ordering::SeqCst) == 0 {
+                            axum::Json(json!([])).into_response()
+                        } else {
+                            (
+                                StatusCode::from_u16(relisted.0).unwrap(),
+                                axum::Json(relisted.1),
+                            )
+                                .into_response()
+                        }
+                    }
+                })
+                .post(|| async {
+                    (
+                        StatusCode::CONFLICT,
+                        axum::Json(json!({"errorMessage": "Client app already exists"})),
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/admin/realms/r/clients/c1",
+                axum::routing::put(move || {
+                    let put = put.clone();
+                    async move {
+                        (StatusCode::from_u16(put.0).unwrap(), axum::Json(put.1)).into_response()
+                    }
+                }),
+            )
+            .fallback(|| async { axum::Json(json!([])).into_response() });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+async fn apply_conflicting_client(url: String) -> String {
+    let dir = tempdir().unwrap();
+    write(&dir.path().join("clients/app.yaml"), "clientId: app\n");
+    let c = client(url);
+    chain(apply::generic::apply_resources::<ClientRepresentation>(ctx(&c, dir.path())).await)
+}
+
+#[tokio::test]
+async fn conflict_adoption_reports_a_failed_update() {
+    let msg = apply_conflicting_client(
+        conflict_server(
+            (200, json!([{"id": "c1", "clientId": "app"}])),
+            (400, json!({"errorMessage": "Invalid redirect uri"})),
+        )
+        .await,
+    )
+    .await;
+    assert_contains(&msg, "Failed to create clients 'app'");
+    assert_contains(
+        &msg,
+        "already exists (409) and updating the existing one failed",
+    );
+    assert_contains(&msg, "400 Bad Request - Invalid redirect uri");
+}
+
+#[tokio::test]
+async fn conflict_adoption_reports_a_failed_lookup() {
+    let msg = apply_conflicting_client(
+        conflict_server((500, json!({"error": "boom"})), (204, json!({}))).await,
+    )
+    .await;
+    assert_contains(&msg, "already exists (409) and looking it up failed");
+    assert_contains(&msg, "500 Internal Server Error");
+}
+
+#[tokio::test]
+async fn conflict_without_a_listed_resource_keeps_the_conflict() {
+    let msg =
+        apply_conflicting_client(conflict_server((200, json!([])), (204, json!({}))).await).await;
+    assert_contains(&msg, "409 Conflict - Client app already exists");
+    assert_contains(&msg, "Hint:");
+}

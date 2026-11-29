@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 /// High-level client wrapper for the Keycloak Admin REST API.
 #[derive(Clone)]
 pub struct KeycloakClient {
-    client: Client,
+    /// HTTP client, or why it could not be built (reported by every request instead of silently
+    /// falling back to a client without the HTTPS-only policy and timeout).
+    http: Result<Client, Arc<String>>,
     base_url: String,
     /// The target Keycloak realm being managed.
     pub target_realm: String, // The realm we are managing
@@ -43,9 +45,9 @@ impl KeycloakClient {
     pub fn new(base_url: String) -> Self {
         let base_url = base_url.trim_end_matches('/').to_string();
         let http_timeout = Duration::from_secs(10);
-        let client = build_http_client(&base_url, http_timeout, false);
+        let http = build_http_client(&base_url, http_timeout, false);
         Self {
-            client,
+            http,
             base_url,
             target_realm: String::new(),
             auth_realm: AUTH_REALM.to_string(),
@@ -61,7 +63,7 @@ impl KeycloakClient {
     /// Sets the timeout for the internal HTTP client.
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.http_timeout = timeout;
-        self.client = build_http_client(&self.base_url, timeout, self.allow_insecure_http);
+        self.http = build_http_client(&self.base_url, timeout, self.allow_insecure_http);
         self
     }
 
@@ -69,7 +71,7 @@ impl KeycloakClient {
     /// cluster). Credentials and tokens are then sent unencrypted.
     pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
-        self.client = build_http_client(&self.base_url, self.http_timeout, allow);
+        self.http = build_http_client(&self.base_url, self.http_timeout, allow);
         self
     }
 
@@ -99,11 +101,10 @@ impl KeycloakClient {
 
     pub fn set_target_realm(&mut self, target_realm: String) {
         self.target_realm = target_realm;
-        // Flow IDs are realm specific: never share them with another realm's client.
+        // Flow IDs and cached resources are realm specific: never share them with another
+        // realm's client (clones share these Arcs, and realms are processed concurrently).
         self.flow_ids = Arc::new(RwLock::new(HashMap::new()));
-        if let Ok(mut cache) = self.resource_cache.write() {
-            cache.clear();
-        }
+        self.resource_cache = Arc::new(RwLock::new(HashMap::new()));
     }
 
     pub fn get_base_url(&self) -> &str {
@@ -722,8 +723,11 @@ impl KeycloakClient {
     /// Sends an authenticated request.
     ///
     /// - Refreshes the access token shortly before it expires, and once more on HTTP 401.
-    /// - Retries HTTP 429/502/503/504 with exponential backoff (honoring `Retry-After`).
-    /// - Retries connection failures for GET requests only (other methods may not be idempotent).
+    /// - Retries HTTP 429/503 with exponential backoff (honoring `Retry-After`): the server
+    ///   rejected the request before processing it.
+    /// - Retries HTTP 502/504 and connection failures for idempotent requests only (GET, HEAD,
+    ///   PUT): a gateway error may arrive after Keycloak processed a POST or DELETE, and
+    ///   repeating it would e.g. add a flow execution twice.
     /// - Limits the number of in-flight requests with the client's semaphore.
     async fn execute<F>(&self, method: reqwest::Method, url: &str, build: F) -> Result<Response>
     where
@@ -741,13 +745,17 @@ impl KeycloakClient {
                     .acquire()
                     .await
                     .context("HTTP request limiter closed")?;
-                build(self.client.request(method.clone(), url).bearer_auth(&token))
-                    .send()
-                    .await
+                build(
+                    self.http()?
+                        .request(method.clone(), url)
+                        .bearer_auth(&token),
+                )
+                .send()
+                .await
             };
             match result {
                 Err(e) => {
-                    if method == reqwest::Method::GET && attempt < MAX_RETRIES {
+                    if is_idempotent(&method) && attempt < MAX_RETRIES {
                         attempt += 1;
                         tokio::time::sleep(backoff_delay(attempt)).await;
                         continue;
@@ -768,7 +776,12 @@ impl KeycloakClient {
                             Err(e) => debug!("Token refresh after 401 failed: {:#}", e),
                         }
                     }
-                    if matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < MAX_RETRIES {
+                    let retryable = match status.as_u16() {
+                        429 | 503 => true,
+                        502 | 504 => is_idempotent(&method),
+                        _ => false,
+                    };
+                    if retryable && attempt < MAX_RETRIES {
                         attempt += 1;
                         let delay =
                             retry_after(&response).unwrap_or_else(|| backoff_delay(attempt));
@@ -788,6 +801,13 @@ impl KeycloakClient {
         }
     }
 
+    /// The HTTP client, or the reason it could not be built.
+    fn http(&self) -> Result<&Client> {
+        self.http
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("Failed to build the HTTP client: {}", e))
+    }
+
     fn token_url(&self) -> String {
         format!(
             "{}/realms/{}/protocol/openid-connect/token",
@@ -798,7 +818,7 @@ impl KeycloakClient {
     /// Requests a token from the token endpoint with the given form parameters.
     async fn request_token(&self, params: &[(&str, &str)]) -> Result<TokenState> {
         let response = self
-            .client
+            .http()?
             .post(self.token_url())
             .form(params)
             .send()
@@ -1024,16 +1044,17 @@ fn is_local_url(base_url: &str) -> bool {
 }
 
 /// Builds the HTTP client: HTTPS only, unless the server is local or insecure HTTP is allowed.
-fn build_http_client(base_url: &str, timeout: Duration, allow_insecure_http: bool) -> Client {
+fn build_http_client(
+    base_url: &str,
+    timeout: Duration,
+    allow_insecure_http: bool,
+) -> Result<Client, Arc<String>> {
     let https_only = !(allow_insecure_http || is_local_url(base_url));
     Client::builder()
         .timeout(timeout)
         .https_only(https_only)
         .build()
-        .unwrap_or_else(|e| {
-            log::warn!("Failed to build HTTP client ({e}), falling back to defaults");
-            Client::new()
-        })
+        .map_err(|e| Arc::new(format!("{:#}", anyhow::Error::from(e))))
 }
 /// Tokens are refreshed when they expire within this margin.
 const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(15);
@@ -1082,6 +1103,15 @@ fn location_id(response: &Response) -> Option<String> {
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
         })
+}
+
+/// True if repeating the request cannot change the outcome (safe to retry after a gateway
+/// error or a lost connection).
+fn is_idempotent(method: &reqwest::Method) -> bool {
+    matches!(
+        *method,
+        reqwest::Method::GET | reqwest::Method::HEAD | reqwest::Method::PUT
+    )
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
@@ -1767,6 +1797,69 @@ mod tests {
         assert_eq!(client.target_realm, "new_realm");
     }
 
+    /// Realm clients are cloned from one client (apply, plan and inspect run realms
+    /// concurrently): each must read its own realm's flows, never another realm's cache.
+    #[tokio::test]
+    async fn test_realm_clones_do_not_share_cached_flows() {
+        let mut server = mockito::Server::new_async().await;
+        let mut mocks = Vec::new();
+        for realm in ["a", "b"] {
+            let flow = serde_json::json!([{
+                "id": format!("{realm}-id"),
+                "alias": format!("{realm}-flow"),
+                "topLevel": true,
+                "builtIn": false,
+                "authenticationExecutions": []
+            }]);
+            mocks.push(
+                server
+                    .mock(
+                        "GET",
+                        format!("/admin/realms/{realm}/authentication/flows").as_str(),
+                    )
+                    .with_body(flow.to_string())
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+            mocks.push(
+                server
+                    .mock(
+                        "GET",
+                        format!(
+                            "/admin/realms/{realm}/authentication/flows/{realm}-flow/executions"
+                        )
+                        .as_str(),
+                    )
+                    .with_body("[]")
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+        }
+
+        let mut base = KeycloakClient::new(server.url());
+        base.set_token("t".to_string());
+        let mut realm_a = base.clone();
+        realm_a.set_target_realm("a".to_string());
+        let mut realm_b = base.clone();
+        realm_b.set_target_realm("b".to_string());
+
+        let aliases = |flows: Vec<AuthenticationFlowRepresentation>| -> Vec<String> {
+            flows.into_iter().filter_map(|f| f.alias).collect()
+        };
+        let flows_a = realm_a.get_raw_flows_with_executions().await.unwrap();
+        let flows_b = realm_b.get_raw_flows_with_executions().await.unwrap();
+        assert_eq!(aliases(flows_a), vec!["a-flow"]);
+        assert_eq!(aliases(flows_b), vec!["b-flow"]);
+        // A second read of the same realm is still served from that realm's cache.
+        let flows_a = realm_a.get_raw_flows_with_executions().await.unwrap();
+        assert_eq!(aliases(flows_a), vec!["a-flow"]);
+        for mock in mocks {
+            mock.assert_async().await;
+        }
+    }
+
     #[test]
     fn test_get_token_missing() {
         let client = KeycloakClient::new("http://127.0.0.1:1".to_string());
@@ -2175,6 +2268,69 @@ mod tests {
         assert!(err.to_string().contains("503"), "{err}");
     }
 
+    /// A 502/504 from a proxy may arrive after Keycloak processed the request: retrying a POST
+    /// would create the resource twice (e.g. a duplicate flow execution). Idempotent requests
+    /// are still retried.
+    #[tokio::test]
+    async fn test_gateway_errors_only_retry_idempotent_requests() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let posts = Arc::new(AtomicUsize::new(0));
+        let puts = Arc::new(AtomicUsize::new(0));
+        let (post_calls, put_calls) = (Arc::clone(&posts), Arc::clone(&puts));
+        let app = axum::Router::new()
+            .route(
+                "/admin/realms/r/roles",
+                axum::routing::post(move || {
+                    let calls = Arc::clone(&post_calls);
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::BAD_GATEWAY.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/admin/realms/r/roles-by-id/1",
+                axum::routing::put(move || {
+                    let calls = Arc::clone(&put_calls);
+                    async move {
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            axum::http::StatusCode::GATEWAY_TIMEOUT.into_response()
+                        } else {
+                            axum::http::StatusCode::NO_CONTENT.into_response()
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut client = KeycloakClient::new(url);
+        client.set_target_realm("r".to_string());
+        client.set_token("t".to_string());
+        let role: RoleRepresentation =
+            serde_json::from_value(serde_json::json!({"name": "x"})).unwrap();
+
+        let err = client.create_role(&role).await.unwrap_err();
+        assert_eq!(
+            crate::error::http_status(&err),
+            Some(reqwest::StatusCode::BAD_GATEWAY)
+        );
+        assert_eq!(
+            posts.load(Ordering::SeqCst),
+            1,
+            "a POST must not be retried on 502"
+        );
+
+        client.update_role("1", &role).await.unwrap();
+        assert_eq!(
+            puts.load(Ordering::SeqCst),
+            2,
+            "a PUT must be retried on 504"
+        );
+    }
+
     #[tokio::test]
     async fn test_refresh_falls_back_to_login() {
         use mockito::{Matcher, Server};
@@ -2296,15 +2452,32 @@ mod tests {
         token.assert_async().await;
     }
 
+    /// A client that could not be built fails every request instead of falling back to one
+    /// without the HTTPS-only policy and timeout.
+    #[tokio::test]
+    async fn test_http_client_build_failure_is_reported() {
+        let mut client = KeycloakClient::new("https://kc.example.com".to_string());
+        client.http = Err(Arc::new("no TLS backend".to_string()));
+        let login = client.login("admin-cli", Some("s"), None, None).await;
+        assert!(
+            format!("{:#}", login.unwrap_err())
+                .contains("Failed to build the HTTP client: no TLS backend")
+        );
+        client.set_target_realm("r".to_string());
+        client.set_token("t".to_string());
+        let err = client.get_roles().await.unwrap_err();
+        assert!(format!("{:#}", err).contains("Failed to build the HTTP client: no TLS backend"));
+    }
+
     #[test]
     fn test_with_timeout() {
         let client = KeycloakClient::new("http://127.0.0.1:1".to_string());
 
-        let initial_debug = format!("{:?}", client.client);
+        let initial_debug = format!("{:?}", client.http);
 
         let client = client.with_timeout(std::time::Duration::from_secs(42));
 
-        let final_debug = format!("{:?}", client.client);
+        let final_debug = format!("{:?}", client.http);
 
         assert!(
             !initial_debug.contains("42s"),
