@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fewer allocations when extracting and masking secrets (#237).
 - Colorized UI messages, including "Aborted" and "No changes" (#235, #236).
 - CI runs Clippy on all targets (tests and benches included).
+- `ApplyContext` is owned and `Clone` (no lifetime): the apply stages spawn steps with `ctx.clone()` instead of a macro and hand-written per-field clones.
 - Tests no longer mutate the process environment (`init::run_with_env` takes the environment defaults explicitly).
 
 ## [0.0.4] - 2026-09-24

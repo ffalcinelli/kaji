@@ -81,7 +81,7 @@ async fn load_role(
 
 /// Applies client roles of every `clients/<clientId>/roles` directory, then (optionally)
 /// prunes undeclared roles of those clients.
-pub async fn apply_client_roles(ctx: crate::apply::ApplyContext<'_>) -> Result<()> {
+pub async fn apply_client_roles(ctx: crate::apply::ApplyContext) -> Result<()> {
     let crate::apply::ApplyContext {
         client,
         workspace_dir,
@@ -96,6 +96,8 @@ pub async fn apply_client_roles(ctx: crate::apply::ApplyContext<'_>) -> Result<(
         prune,
         prompt_mutex,
     } = ctx;
+    let client = &client;
+    let realm_name: &str = &realm_name;
 
     let dirs = client_role_dirs(&workspace_dir).await?;
     if dirs.is_empty() {
@@ -262,7 +264,7 @@ pub async fn apply_client_roles(ctx: crate::apply::ApplyContext<'_>) -> Result<(
 }
 
 /// Reconciles the declared composites of every realm role and client role file.
-pub async fn apply_role_composites(ctx: crate::apply::ApplyContext<'_>) -> Result<()> {
+pub async fn apply_role_composites(ctx: crate::apply::ApplyContext) -> Result<()> {
     let crate::apply::ApplyContext {
         client,
         workspace_dir,
@@ -271,6 +273,7 @@ pub async fn apply_role_composites(ctx: crate::apply::ApplyContext<'_>) -> Resul
         profile,
         ..
     } = ctx;
+    let client = &client;
     let is_planned = |path: &Path| {
         planned_files
             .as_ref()

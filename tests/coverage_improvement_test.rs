@@ -334,12 +334,12 @@ async fn test_apply_components_gaps() {
 
     let _ = apply::components::apply_components_or_keys(
         kaji::apply::ApplyContext {
-            client: &client,
+            client: client.clone(),
             workspace_dir: workspace_dir.join("test-realm"),
             secrets_path,
             resolver,
             planned_files,
-            realm_name: "test-realm",
+            realm_name: "test-realm".into(),
             profile: None,
             review: false,
             ui,
@@ -456,12 +456,12 @@ async fn test_apply_components_enrichment() {
 
     let _ = apply::components::apply_components_or_keys(
         kaji::apply::ApplyContext {
-            client: &client,
+            client: client.clone(),
             workspace_dir: realm_dir.clone(),
             secrets_path: secrets_path.clone(),
             resolver: resolver.clone(),
             planned_files: planned_files.clone(),
-            realm_name: "test-realm",
+            realm_name: "test-realm".into(),
             profile: None,
             review: false,
             ui: ui.clone(),
@@ -498,12 +498,12 @@ async fn test_apply_components_enrichment() {
 
     let _ = apply::components::apply_components_or_keys(
         kaji::apply::ApplyContext {
-            client: &client,
+            client: client.clone(),
             workspace_dir: realm_dir.clone(),
             secrets_path,
             resolver,
             planned_files,
-            realm_name: "test-realm",
+            realm_name: "test-realm".into(),
             profile: None,
             review: false,
             ui: ui2,
@@ -844,12 +844,12 @@ async fn test_apply_authenticator_configs_cache_hits() {
     });
 
     let _ = apply::authenticator_config::apply_authenticator_configs(kaji::apply::ApplyContext {
-        client: &client,
+        client: client.clone(),
         workspace_dir: realm_dir.clone(),
         secrets_path,
         resolver,
         planned_files,
-        realm_name: "cache-realm",
+        realm_name: "cache-realm".into(),
         profile: None,
         review: false,
         ui,
@@ -1166,12 +1166,12 @@ async fn test_apply_authenticator_configs_missing_execution() {
     });
 
     let res = apply::authenticator_config::apply_authenticator_configs(kaji::apply::ApplyContext {
-        client: &client,
+        client: client.clone(),
         workspace_dir: realm_dir.clone(),
         secrets_path,
         resolver,
         planned_files,
-        realm_name: "cache-realm",
+        realm_name: "cache-realm".into(),
         profile: None,
         review: false,
         ui,

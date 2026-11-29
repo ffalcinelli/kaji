@@ -176,13 +176,13 @@ fn bench_apply_auth_configs(c: &mut Criterion) {
     c.bench_function("apply_authenticator_configs", |b| {
         b.to_async(&rt).iter(|| async {
             apply_authenticator_configs(kaji::apply::ApplyContext {
-                client: &client,
+                client: client.clone(),
                 workspace_dir: workspace_dir.clone(),
                 secrets_path: Arc::new(workspace_dir.join(".secrets")),
                 resolver: resolver.clone(),
                 planned_files: Arc::new(None),
                 prompt_mutex: Arc::new(tokio::sync::Mutex::new(())),
-                realm_name: "test-realm",
+                realm_name: "test-realm".into(),
                 profile: None,
                 review: false,
                 ui: ui.clone(),

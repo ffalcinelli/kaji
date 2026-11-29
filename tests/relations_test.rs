@@ -102,19 +102,14 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
-fn ctx<'a>(
-    client: &'a KeycloakClient,
-    realm_dir: &Path,
-    ui: Arc<dyn Ui>,
-    prune: bool,
-) -> ApplyContext<'a> {
+fn ctx(client: &KeycloakClient, realm_dir: &Path, ui: Arc<dyn Ui>, prune: bool) -> ApplyContext {
     ApplyContext {
-        client,
+        client: client.clone(),
         workspace_dir: realm_dir.to_path_buf(),
         secrets_path: Arc::new(realm_dir.join(".secrets")),
         resolver: Arc::new(EnvResolver::new(HashMap::new())) as Arc<dyn SecretResolver>,
         planned_files: Arc::new(None),
-        realm_name: "r",
+        realm_name: "r".into(),
         profile: None,
         review: false,
         ui,

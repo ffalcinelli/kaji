@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use std::sync::Arc;
 
-pub async fn apply_authenticator_configs(ctx: crate::apply::ApplyContext<'_>) -> Result<()> {
+pub async fn apply_authenticator_configs(ctx: crate::apply::ApplyContext) -> Result<()> {
     let crate::apply::ApplyContext {
         client,
         workspace_dir,
@@ -26,6 +26,8 @@ pub async fn apply_authenticator_configs(ctx: crate::apply::ApplyContext<'_>) ->
         prompt_mutex,
         ..
     } = ctx;
+    let client = &client;
+    let realm_name: &str = &realm_name;
 
     let resources_dir = workspace_dir.join(AuthenticatorConfigRepresentation::DIR_NAME);
     let Some(mut files) = list_yaml_files(&resources_dir, profile.as_deref()).await? else {

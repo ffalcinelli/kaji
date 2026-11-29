@@ -272,7 +272,7 @@ pub async fn process_component_file(
 }
 
 pub async fn apply_components_or_keys(
-    ctx: crate::apply::ApplyContext<'_>,
+    ctx: crate::apply::ApplyContext,
     dir_name: &str,
 ) -> Result<()> {
     let crate::apply::ApplyContext {
@@ -289,6 +289,8 @@ pub async fn apply_components_or_keys(
         prune: _,
         prompt_mutex,
     } = ctx;
+    let client = &client;
+    let realm_name: &str = &realm_name;
 
     let mut files = component_files(&workspace_dir.join(dir_name), profile.as_deref()).await?;
     if let Some(plan) = &*planned_files {
@@ -504,12 +506,12 @@ mod tests {
 
         let res = apply_components_or_keys(
             crate::apply::ApplyContext {
-                client: &client,
+                client: client.clone(),
                 workspace_dir: temp.path().to_path_buf(),
                 secrets_path: secrets_path.clone(),
                 resolver: Arc::clone(&resolver) as Arc<dyn SecretResolver>,
                 planned_files: Arc::new(None),
-                realm_name: "test",
+                realm_name: "test".into(),
                 profile: None,
                 review: false,
                 ui: ui.clone(),
@@ -533,12 +535,12 @@ mod tests {
 
         let res = apply_components_or_keys(
             crate::apply::ApplyContext {
-                client: &client,
+                client: client.clone(),
                 workspace_dir: temp.path().to_path_buf(),
                 secrets_path: secrets_path.clone(),
                 resolver: Arc::clone(&resolver) as Arc<dyn SecretResolver>,
                 planned_files: Arc::new(None),
-                realm_name: "test",
+                realm_name: "test".into(),
                 profile: None,
                 review: false,
                 ui: ui.clone(),

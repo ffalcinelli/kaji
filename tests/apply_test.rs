@@ -701,12 +701,12 @@ async fn test_apply_authenticator_configs_review() {
 
     let secrets_path = Arc::new(workspace_dir.join(".secrets"));
     let res = apply::authenticator_config::apply_authenticator_configs(kaji::apply::ApplyContext {
-        client: &client,
+        client: client.clone(),
         workspace_dir: workspace_dir.clone(),
         secrets_path: secrets_path.clone(),
         resolver: resolver.clone(),
         planned_files: Arc::new(None),
-        realm_name: "test-realm",
+        realm_name: "test-realm".into(),
         profile: None,
         review: true,
         ui: ui_reject.clone(),
@@ -726,12 +726,12 @@ async fn test_apply_authenticator_configs_review() {
     });
     let res2 =
         apply::authenticator_config::apply_authenticator_configs(kaji::apply::ApplyContext {
-            client: &client,
+            client: client.clone(),
             workspace_dir: workspace_dir.clone(),
             secrets_path: secrets_path.clone(),
             resolver: resolver.clone(),
             planned_files: Arc::new(None),
-            realm_name: "test-realm",
+            realm_name: "test-realm".into(),
             profile: None,
             review: true,
             ui: ui_accept.clone(),

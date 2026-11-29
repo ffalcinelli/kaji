@@ -78,21 +78,21 @@ fn ui(confirms: Vec<bool>) -> Arc<MockUi> {
     Arc::new(ui)
 }
 
-fn ctx<'a>(
-    client: &'a KeycloakClient,
+fn ctx(
+    client: &KeycloakClient,
     realm_dir: &Path,
     ui: Arc<dyn Ui>,
     review: bool,
     yes: bool,
     prune: bool,
-) -> ApplyContext<'a> {
+) -> ApplyContext {
     ApplyContext {
-        client,
+        client: client.clone(),
         workspace_dir: realm_dir.to_path_buf(),
         secrets_path: Arc::new(realm_dir.join(".secrets")),
         resolver: Arc::new(EnvResolver::new(HashMap::new())) as Arc<dyn SecretResolver>,
         planned_files: Arc::new(None),
-        realm_name: "r",
+        realm_name: "r".into(),
         profile: None,
         review,
         ui,
