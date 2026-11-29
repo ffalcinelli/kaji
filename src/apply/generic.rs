@@ -446,6 +446,8 @@ const PROTECTED_CLIENT_SCOPES: &[&str] = &[
     "organization",
     "service_account",
     "AuthnContextClassRef",
+    // Keycloak 26.8.2+: adds the admin API audience to tokens.
+    "kc-admin-api",
 ];
 
 /// Built-in authentication flows (fallback when the server does not report `builtIn`).

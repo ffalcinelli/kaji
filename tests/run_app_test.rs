@@ -30,6 +30,8 @@ async fn test_run_app_validate() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -65,6 +67,8 @@ async fn test_run_app_inspect() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -105,6 +109,8 @@ async fn test_run_app_apply() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -142,6 +148,8 @@ async fn test_run_app_plan() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -174,6 +182,8 @@ async fn test_run_app_clean() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -210,6 +220,8 @@ async fn test_run_app_drift() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -257,6 +269,8 @@ client_id = "toml-client-id"
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -289,6 +303,8 @@ async fn test_run_app_init() -> Result<()> {
             concurrency: None,
             auth_realm: None,
             allow_insecure_http: false,
+            keycloak_version: None,
+            allow_version_mismatch: false,
             explicit_args: vec![],
         };
 
@@ -345,6 +361,8 @@ async fn test_run_app_cli_errors_non_tty() -> Result<()> {
             concurrency: None,
             auth_realm: None,
             allow_insecure_http: false,
+            keycloak_version: None,
+            allow_version_mismatch: false,
             explicit_args: vec![],
         };
 
@@ -400,6 +418,8 @@ async fn test_run_app_clean_interactive_abort() -> Result<()> {
             concurrency: None,
             auth_realm: None,
             allow_insecure_http: false,
+            keycloak_version: None,
+            allow_version_mismatch: false,
             explicit_args: vec![],
         };
 
@@ -497,5 +517,60 @@ server = "http://localhost:9090"
         stdout
     );
     assert!(output.status.success(), "Subprocess failed: {:?}", output);
+    Ok(())
+}
+
+/// Plan against the mock server (Keycloak 26.8.2) with a workspace that targets `recorded`.
+async fn plan_with_recorded_version(recorded: &str, extra_args: &[&str]) -> Result<()> {
+    use common::start_mock_server;
+    let mock_url = start_mock_server().await;
+    let dir = tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(kaji::version::WORKSPACE_FILE),
+        format!("format: 1\nkeycloakVersion: \"{}\"\n", recorded),
+    )?;
+    let workspace = dir.path().to_string_lossy().to_string();
+    let mut args = vec![
+        "kaji",
+        "plan",
+        "-w",
+        &workspace,
+        "--server",
+        &mock_url,
+        "--client-secret",
+        "secret",
+    ];
+    args.extend_from_slice(extra_args);
+    let cli = Cli::try_parse_from_with_sources(args)?;
+    run_app(cli).await
+}
+
+#[tokio::test]
+async fn test_run_app_plan_checks_the_keycloak_version() -> Result<()> {
+    let _lock = RUN_APP_TEST_MUTEX.lock().await;
+    // Same release line, or an older workspace: fine (the latter with a warning).
+    plan_with_recorded_version("26.8.0", &[]).await?;
+    plan_with_recorded_version("25.0.6", &[]).await?;
+
+    // A workspace written for a newer Keycloak than the server: refused.
+    let err = plan_with_recorded_version("27.0.0", &[]).await.unwrap_err();
+    let msg = kaji::utils::ui::format_error(&err);
+    assert!(
+        msg.contains("targets Keycloak 27.0.0 but the server runs the older 26.8.2"),
+        "{msg}"
+    );
+    assert!(msg.contains("--allow-version-mismatch"), "{msg}");
+
+    // ... unless explicitly allowed, or the server version is overridden.
+    plan_with_recorded_version("27.0.0", &["--allow-version-mismatch"]).await?;
+    plan_with_recorded_version("27.0.0", &["--keycloak-version", "27.0.1"]).await?;
+
+    let err = plan_with_recorded_version("26.8.0", &["--keycloak-version", "latest"])
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{:#}", err).contains("Invalid --keycloak-version"),
+        "{err:#}"
+    );
     Ok(())
 }

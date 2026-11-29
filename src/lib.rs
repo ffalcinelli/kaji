@@ -28,6 +28,8 @@ pub mod plan;
 pub mod utils;
 /// Validation of local workspace YAML configuration files.
 pub mod validate;
+/// Keycloak version detection, capabilities, workspace metadata and compatibility checks.
+pub mod version;
 
 use anyhow::{Context, Result};
 use args::{Cli, Commands, Config};
@@ -86,6 +88,9 @@ pub struct Profile {
     /// Allow plain HTTP connections to a non-local server (optional).
     #[serde(default)]
     pub allow_insecure_http: Option<bool>,
+    /// Keycloak version of this environment's server, used instead of detecting it (optional).
+    #[serde(default)]
+    pub keycloak_version: Option<String>,
 }
 
 /// Reads the first of `paths` that exists, returning its path and content. Only a missing file
@@ -340,7 +345,54 @@ pub async fn init_client(cli: &Cli, profile: Option<&Profile>) -> Result<Keycloa
             password.as_deref(),
         )
         .await?;
+    if let Some(raw) = pick(
+        cli,
+        "keycloak_version",
+        cli.keycloak_version.clone(),
+        profile.and_then(|p| p.keycloak_version.clone()),
+    ) {
+        let version: version::KeycloakVersion = raw
+            .parse()
+            .context("Hint: use a version such as 26.8.2")
+            .context("Invalid --keycloak-version / keycloak_version setting")?;
+        client.set_server_version(version);
+    }
     Ok(client)
+}
+
+/// Checks that the workspace can be applied to the connected server's Keycloak version
+/// (detected once, unless set with `--keycloak-version`) and prints the warnings.
+///
+/// # Errors
+/// Returns an error if the versions are incompatible (see [`version::check_compatibility`]) or
+/// the workspace metadata file cannot be read.
+pub async fn check_server_version(
+    cli: &Cli,
+    client: &KeycloakClient,
+    workspace: &std::path::Path,
+) -> Result<()> {
+    let server = match client.server_version().await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!(
+                "{} {}",
+                utils::ui::WARN,
+                style(format!(
+                    "Could not detect the Keycloak server version, so version compatibility is not checked (pass --keycloak-version to set it): {:#}",
+                    e
+                ))
+                .yellow()
+            );
+            None
+        }
+    };
+    let recorded = version::WorkspaceMeta::read(workspace)
+        .await?
+        .and_then(|m| m.keycloak_version);
+    for warning in version::check_compatibility(server, recorded, cli.allow_version_mismatch)? {
+        eprintln!("{} {}", utils::ui::WARN, style(warning).yellow());
+    }
+    Ok(())
 }
 
 /// Initializes secret resolvers (environment variables and/or Vault) to substitute secret tokens.
@@ -476,6 +528,7 @@ async fn handle_apply(
 
     // 2. Connect to Keycloak and apply
     let client = init_client(cli, profile).await?;
+    check_server_version(cli, &client, workspace).await?;
     let resolver = init_secrets(cli, workspace, profile).await?;
     eprintln!(
         "{} {}",
@@ -526,6 +579,7 @@ async fn handle_plan(
         .context("Validation failed: fix these problems before running plan")?;
 
     let client = init_client(cli, profile).await?;
+    check_server_version(cli, &client, workspace).await?;
     let resolver = init_secrets(cli, workspace, profile).await?;
     eprintln!(
         "{} {}",
@@ -574,6 +628,7 @@ async fn handle_drift(
         .context("Validation failed: fix these problems before running drift")?;
 
     let client = init_client(cli, profile).await?;
+    check_server_version(cli, &client, workspace).await?;
     let resolver = init_secrets(cli, workspace, profile).await?;
     eprintln!(
         "{} {}",
@@ -669,6 +724,12 @@ pub async fn run_app(cli: Cli) -> Result<()> {
     }
     if !cli.allow_insecure_http {
         cli.allow_insecure_http = config.allow_insecure_http == Some(true);
+    }
+    if cli.keycloak_version.is_none() {
+        cli.keycloak_version = config.keycloak_version.clone();
+    }
+    if !cli.allow_version_mismatch {
+        cli.allow_version_mismatch = config.allow_version_mismatch == Some(true);
     }
     if cli.vault_addr.is_none() {
         cli.vault_addr = config.vault_addr.clone();
@@ -811,6 +872,7 @@ mod tests {
             timeout: None,
             auth_realm: None,
             allow_insecure_http: None,
+            keycloak_version: None,
         }
     }
 

@@ -212,6 +212,26 @@ async fn run_apply(
 
 /// Inspecting a stock realm and planning it must not choke on Keycloak's own
 /// `${client_account}`-style localization keys, and must report no changes.
+/// The server version is detected from the server info, and is supported. With
+/// `KAJI_IT_KEYCLOAK_VERSION` (set by the CI matrix), it must match the expected release line.
+#[tokio::test]
+async fn server_version_is_detected() -> Result<()> {
+    let Some(url) = base_url() else {
+        return Ok(());
+    };
+    let client = admin_client(&url).await?;
+    let version = client.server_version().await?;
+    assert!(version >= kaji::version::MIN_SUPPORTED, "{version}");
+    if let Ok(expected) = std::env::var("KAJI_IT_KEYCLOAK_VERSION") {
+        let expected: kaji::version::KeycloakVersion = expected.parse()?;
+        assert!(
+            version.same_release_line(&expected),
+            "expected Keycloak {expected}, the server runs {version}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn inspect_then_plan_master_succeeds() -> Result<()> {
     let Some(url) = base_url() else {
@@ -1238,8 +1258,10 @@ async fn components_are_portable_across_realms() -> Result<()> {
         .as_str()
         .unwrap_or_default()
         .to_string();
+    // Disabled: Keycloak 26.0 and older cannot list users while an enabled LDAP provider is
+    // unreachable, and inspect lists users.
     let ldap_config = json!({
-        "enabled": ["true"], "vendor": ["other"], "editMode": ["READ_ONLY"],
+        "enabled": ["false"], "vendor": ["other"], "editMode": ["READ_ONLY"],
         "connectionUrl": ["ldap://localhost:10389"], "usersDn": ["ou=users,dc=example,dc=com"],
         "usernameLDAPAttribute": ["uid"], "rdnLDAPAttribute": ["uid"],
         "uuidLDAPAttribute": ["entryUUID"], "userObjectClasses": ["inetOrgPerson"],
@@ -1433,9 +1455,11 @@ async fn missing_authenticator_provider_is_named() -> Result<()> {
         ),
         "{rendered}"
     );
+    // Keycloak's own message differs by version ("Could not find authenticator provider" on
+    // 26, "For more on this error consult the server log" on 24-25): only the request matters.
     assert!(
         rendered.contains(&format!(
-            "/admin/realms/{}/authentication/flows/browser-custom/executions failed: 404 Not Found - Could not find authenticator provider",
+            "/admin/realms/{}/authentication/flows/browser-custom/executions failed: 404 Not Found",
             realm
         )),
         "{rendered}"

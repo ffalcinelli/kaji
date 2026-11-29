@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Secrets file isolation**: a `.secrets` file in the current directory no longer pollutes the process environment (#244).
 
 ### Fixed
+- **Keycloak 24 flow executions**: updating an execution sent a `priority`, which Keycloak 24 rejects (`400`); the declared order is now applied with `raise-priority` there.
+- `--prune` no longer deletes the `kc-admin-api` client scope that Keycloak 26.8.2 creates in every realm.
 - **Cross-realm cache leak**: realm clients cloned from one client shared the resource cache, so a run with several realms could read another realm's authentication flows and authenticator configs.
 - **409 auto-adoption errors**: when a create answers 409 and adopting the existing resource fails, the lookup or update error is reported instead of only the original conflict. A conflict with a resource Keycloak does not list (e.g. a user with the same email) explains itself with a hint.
 - **Profile and config lookup**: `profiles/<name>.yml` and `.kaji.toml` are only tried when the preferred file is missing; I/O errors such as permission problems are reported instead of being skipped.
@@ -21,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Secrets files are no longer silently treated as empty on I/O errors (#241).
 
 ### Added
+- **Keycloak version awareness**: kaji supports Keycloak 24 and later, and is tested on 24.0, 25.0, 26.0 and 26.8.2 (live CI matrix). `inspect` records the server version in `kaji.workspace.yaml`. `plan`, `drift` and `apply` compare it with the server's: they warn when the server is newer and refuse downgrades or servers older than 24 (`--allow-version-mismatch` overrides). The server version is read from `/admin/serverinfo`, or set with `--keycloak-version` / `KAJI_KEYCLOAK_VERSION` / `keycloak_version` in profiles and `kaji.toml`.
+- A failed user list names the realm's enabled user federation providers: Keycloak 26.0 and older answer `400` for the whole list when an LDAP server is unreachable.
 - **Explicit errors** (#245): typed `HttpError`s name the method and URL of every failed request, independent failures are aggregated and rendered as a tree with hints, and `validate` reports every problem at once with its file.
 - `validate` checks client roles under `clients/<clientId>/roles/` and duplicate identities across files (#244).
 - Release workflow publishes to crates.io with trusted publishing (#242).

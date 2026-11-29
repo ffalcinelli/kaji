@@ -20,6 +20,17 @@ pub async fn start_mock_server() -> String {
             post(token_handler),
         )
         .route(
+            "/admin/serverinfo",
+            // Trimmed `GET /admin/serverinfo` of Keycloak 26.8.2 (the real one also lists
+            // providers, themes, features, ...).
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "systemInfo": {"version": "26.8.2", "serverTime": "2026-11-29T10:00:00Z"},
+                    "memoryInfo": {"total": 1}
+                }))
+            }),
+        )
+        .route(
             "/admin/realms",
             axum::routing::get(get_realms_handler).post(create_realm_handler),
         )

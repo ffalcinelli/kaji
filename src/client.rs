@@ -107,6 +107,57 @@ impl KeycloakClient {
         self.resource_cache = Arc::new(RwLock::new(HashMap::new()));
     }
 
+    /// Sets the Keycloak server version (e.g. from `--keycloak-version`), skipping detection.
+    pub fn set_server_version(&self, version: crate::version::KeycloakVersion) {
+        if let Ok(mut known) = self.session.server_version.write() {
+            *known = Some(version);
+        }
+    }
+
+    /// The server version detected by [`Self::server_version`] or set explicitly, if any.
+    pub fn known_server_version(&self) -> Option<crate::version::KeycloakVersion> {
+        self.session.server_version.read().ok().and_then(|v| *v)
+    }
+
+    /// Capabilities of the server, if its version is known.
+    pub fn capabilities(&self) -> Option<crate::version::Capabilities> {
+        self.known_server_version()
+            .map(crate::version::Capabilities::for_version)
+    }
+
+    /// The Keycloak server version (`GET /admin/serverinfo` → `systemInfo.version`), detected
+    /// once and shared by every clone.
+    ///
+    /// # Errors
+    /// Returns an error if the server info cannot be read (e.g. an admin without the
+    /// `view-system` permission) or holds no parsable version.
+    pub async fn server_version(&self) -> Result<crate::version::KeycloakVersion> {
+        if let Some(version) = self.known_server_version() {
+            return Ok(version);
+        }
+        #[derive(Deserialize)]
+        struct ServerInfo {
+            #[serde(rename = "systemInfo")]
+            system_info: Option<SystemInfo>,
+        }
+        #[derive(Deserialize)]
+        struct SystemInfo {
+            version: Option<String>,
+        }
+        let url = format!("{}/admin/serverinfo", self.base_url);
+        let info: ServerInfo = self
+            .get(&url)
+            .await
+            .context("Failed to read the Keycloak server info")?;
+        let raw = info
+            .system_info
+            .and_then(|s| s.version)
+            .with_context(|| format!("GET {} returned no systemInfo.version", url))?;
+        let version: crate::version::KeycloakVersion = raw.parse()?;
+        self.set_server_version(version);
+        Ok(version)
+    }
+
     pub fn get_base_url(&self) -> &str {
         &self.base_url
     }
@@ -1088,6 +1139,8 @@ struct Session {
     token: RwLock<Option<TokenState>>,
     credentials: RwLock<Option<Credentials>>,
     refresh_lock: tokio::sync::Mutex<()>,
+    /// Keycloak server version, detected or set explicitly (same server for every clone).
+    server_version: RwLock<Option<crate::version::KeycloakVersion>>,
 }
 
 /// Extracts the trailing ID from a `Location` response header.
@@ -1336,6 +1389,45 @@ impl KeycloakClient {
         ))
     }
 
+    /// Explains why the users of a realm could not be listed. Keycloak 24.0 to 26.0 (verified;
+    /// 26.8.2 skips the failing provider) answer `400 Cannot parse the JSON` when a user
+    /// federation provider such as LDAP cannot be reached: name the enabled providers.
+    async fn explain_user_list_error(&self, err: anyhow::Error) -> anyhow::Error {
+        if crate::error::http_status(&err) != Some(reqwest::StatusCode::BAD_REQUEST) {
+            return err;
+        }
+        let providers: Vec<String> = match self.get_components().await {
+            Ok(components) => components
+                .into_iter()
+                .filter(|c| {
+                    c.provider_type.as_deref() == Some("org.keycloak.storage.UserStorageProvider")
+                        && c.config
+                            .as_ref()
+                            .and_then(|config| config.get("enabled"))
+                            .is_none_or(|enabled| *enabled != serde_json::json!(["false"]))
+                })
+                .map(|c| c.name.unwrap_or_else(|| "unnamed".to_string()))
+                .collect(),
+            Err(e) => {
+                debug!(
+                    "Could not list components to explain a user list error: {:#}",
+                    e
+                );
+                return err;
+            }
+        };
+        if providers.is_empty() {
+            return err;
+        }
+        err.context(
+            "Hint: check that the Keycloak server can reach these providers (Keycloak 26.0 and older fail the whole user list when one cannot be reached), or disable them",
+        )
+        .context(format!(
+            "Keycloak could not list the users; the realm has user federation providers that may be unreachable: {}",
+            providers.join(", ")
+        ))
+    }
+
     /// IDs of the authenticator providers installed on the server (authenticators, client
     /// authenticators, form authenticators and form actions).
     pub async fn get_authenticator_provider_ids(&self) -> Result<HashSet<String>> {
@@ -1490,6 +1582,20 @@ impl KeycloakClient {
     }
 
     /// Removes an execution (`DELETE /authentication/executions/{id}`).
+    /// Moves an execution one position up among its siblings
+    /// (`POST /authentication/executions/{id}/raise-priority`). Used on Keycloak 24, whose
+    /// execution rows have no `priority` that could be set directly.
+    pub async fn raise_execution_priority(&self, execution_id: &str) -> Result<()> {
+        let url = format!(
+            "{}/authentication/executions/{}/raise-priority",
+            self.realm_admin_url(),
+            execution_id
+        );
+        self.post(&url, &serde_json::json!({})).await?;
+        self.invalidate_resource_cache::<AuthenticationFlowRepresentation>();
+        Ok(())
+    }
+
     pub async fn delete_execution(&self, execution_id: &str) -> Result<()> {
         let url = format!(
             "{}/authentication/executions/{}",
@@ -1677,7 +1783,10 @@ impl KeycloakResourceMapping for ClientScopeRepresentation {}
 impl KeycloakResourceMapping for UserRepresentation {
     /// The list endpoint is paginated (Keycloak returns at most 100 users by default).
     async fn fetch_all(client: &KeycloakClient) -> Result<Vec<Self>> {
-        client.get_paginated(&client.resource_url::<Self>()).await
+        match client.get_paginated(&client.resource_url::<Self>()).await {
+            Ok(users) => Ok(users),
+            Err(e) => Err(client.explain_user_list_error(e).await),
+        }
     }
 
     /// Group membership and role mappings are not part of the user representation.
@@ -1795,6 +1904,52 @@ mod tests {
 
         client.set_target_realm("new_realm".to_string());
         assert_eq!(client.target_realm, "new_realm");
+    }
+
+    #[tokio::test]
+    async fn test_server_version_is_detected_once() {
+        let mut server = mockito::Server::new_async().await;
+        let info = server
+            .mock("GET", "/admin/serverinfo")
+            .with_body(r#"{"systemInfo": {"version": "26.8.2", "serverTime": "x"}, "themes": {}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let mut client = KeycloakClient::new(server.url());
+        client.set_token("t".to_string());
+        assert_eq!(client.known_server_version(), None);
+        let expected = crate::version::KeycloakVersion::new(26, 8, 2);
+        assert_eq!(client.server_version().await.unwrap(), expected);
+        // Shared with clones, also those of other realms.
+        let mut other = client.clone();
+        other.set_target_realm("r".to_string());
+        assert_eq!(other.server_version().await.unwrap(), expected);
+        assert!(other.capabilities().unwrap().organizations);
+        info.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_server_version_errors_name_the_endpoint() {
+        let mut server = mockito::Server::new_async().await;
+        let _forbidden = server
+            .mock("GET", "/admin/serverinfo")
+            .with_status(403)
+            .create_async()
+            .await;
+        let mut client = KeycloakClient::new(server.url());
+        client.set_token("t".to_string());
+        let err = client.server_version().await.unwrap_err();
+        assert_eq!(
+            crate::error::http_status(&err),
+            Some(reqwest::StatusCode::FORBIDDEN)
+        );
+        assert!(format!("{:#}", err).contains("Failed to read the Keycloak server info"));
+        // An explicit version skips detection.
+        client.set_server_version(crate::version::KeycloakVersion::new(25, 0, 6));
+        assert_eq!(
+            client.server_version().await.unwrap(),
+            crate::version::KeycloakVersion::new(25, 0, 6)
+        );
     }
 
     /// Realm clients are cloned from one client (apply, plan and inspect run realms

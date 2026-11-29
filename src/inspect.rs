@@ -149,7 +149,47 @@ pub async fn run_with_ui_and_secrets(
         );
     }
 
-    inspected.map(|_| ())
+    inspected?;
+    record_workspace_version(client, &workspace_dir).await
+}
+
+/// Records the server's Keycloak version in the workspace metadata file, since the exported
+/// files now match it. Detection failures are warnings: the export itself succeeded.
+async fn record_workspace_version(client: &KeycloakClient, workspace_dir: &Path) -> Result<()> {
+    use crate::version::{WORKSPACE_FILE, WorkspaceMeta};
+    let version = match client.server_version().await {
+        Ok(version) => version,
+        Err(e) => {
+            eprintln!(
+                "{} {}",
+                WARN,
+                style(format!(
+                    "{} was not updated: could not detect the Keycloak server version: {:#}",
+                    WORKSPACE_FILE, e
+                ))
+                .yellow()
+            );
+            return Ok(());
+        }
+    };
+    let previous = WorkspaceMeta::read(workspace_dir)
+        .await?
+        .and_then(|m| m.keycloak_version);
+    if previous == Some(version) {
+        return Ok(());
+    }
+    WorkspaceMeta::for_version(Some(version))
+        .write(workspace_dir)
+        .await?;
+    let message = match previous {
+        Some(previous) => format!(
+            "The workspace now targets Keycloak {} (was {}) in {}",
+            version, previous, WORKSPACE_FILE
+        ),
+        None => format!("Recorded Keycloak {} in {}", version, WORKSPACE_FILE),
+    };
+    eprintln!("{} {}", CHECK, style(message).green());
+    Ok(())
 }
 
 /// Exports/inspects remote Keycloak server configuration into local workspace files.

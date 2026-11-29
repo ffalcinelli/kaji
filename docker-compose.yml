@@ -1,16 +1,22 @@
 services:
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.0
+    # Override with KAJI_IT_IMAGE to test another supported version (24.0, 25.0, 26.0, ...).
+    image: ${KAJI_IT_IMAGE:-quay.io/keycloak/keycloak:26.8.2}
     command: start-dev
     network_mode: host
     environment:
+      # Keycloak 26+
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Keycloak 24-25
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
       KC_HTTP_PORT: ${KAJI_IT_PORT:-8080}
       KC_HTTP_MANAGEMENT_PORT: ${KAJI_IT_MGMT_PORT:-9000}
       KC_HEALTH_ENABLED: "true"
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/${KAJI_IT_MGMT_PORT:-9000} && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      # Keycloak 25+ serves health on the management port, 24 on the HTTP port.
+      test: ["CMD-SHELL", "for p in ${KAJI_IT_MGMT_PORT:-9000} ${KAJI_IT_PORT:-8080}; do (exec 3<>/dev/tcp/127.0.0.1/$$p && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3) 2>/dev/null && exit 0; done; exit 1"]
       interval: 5s
       timeout: 5s
       retries: 40

@@ -12,6 +12,10 @@
 //!
 //! Executions without an explicit `priority` get `10, 20, 30, ...` in declaration order.
 //! A flow file without `authenticationExecutions` leaves the remote executions untouched.
+//!
+//! Keycloak 24 lists execution rows without `priority` and rejects it on update (verified on
+//! 24.0): there, only the requirement is updated and the declared order is enforced through the
+//! rows' `index` with `raise-priority`.
 
 use crate::client::KeycloakClient;
 use crate::models::{
@@ -126,6 +130,8 @@ pub async fn reconcile(
         .built_in
         == Some(true);
     let rows = direct_children(client, alias).await?;
+    // Keycloak 25+ lists each row's priority; 24 has no settable priority (see module docs).
+    let priorities_supported = rows.iter().any(|row| row.priority.is_some());
 
     // Match declared executions to remote rows, in declaration order.
     let mut used = vec![false; rows.len()];
@@ -181,10 +187,13 @@ pub async fn reconcile(
             Some(j) => {
                 let row = &rows[*j];
                 let requirement = exec.requirement.clone().or_else(|| row.requirement.clone());
-                if row.requirement != requirement || row.priority != Some(priority) {
+                let priority_changed = priorities_supported && row.priority != Some(priority);
+                if row.requirement != requirement || priority_changed {
                     let mut updated = row.clone();
                     updated.requirement = requirement;
-                    updated.priority = Some(priority);
+                    if priorities_supported {
+                        updated.priority = Some(priority);
+                    }
                     client
                         .update_flow_execution(alias, &updated)
                         .await
@@ -229,6 +238,69 @@ pub async fn reconcile(
                 ));
             }
         }
+    }
+
+    if !priorities_supported {
+        reorder_by_index(client, alias, desired).await?;
+    }
+    Ok(())
+}
+
+/// Enforces the declared order of a flow's executions on servers without settable priorities
+/// (Keycloak 24) by raising rows one position at a time. Undeclared rows (kept in built-in
+/// flows) go after the declared ones. Does nothing when the server lists priorities.
+async fn reorder_by_index(
+    client: &KeycloakClient,
+    alias: &str,
+    desired: &[AuthenticationExecutionExportRepresentation],
+) -> Result<()> {
+    let mut rows = direct_children(client, alias).await?;
+    if rows.iter().any(|row| row.priority.is_some()) {
+        return Ok(());
+    }
+    rows.sort_by_key(|row| row.index.unwrap_or(i32::MAX));
+
+    let mut used = vec![false; rows.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(rows.len());
+    for exec in desired {
+        let key = export_key(exec);
+        if let Some(j) =
+            (0..rows.len()).find(|&j| !used[j] && key.is_some() && row_key(&rows[j]) == key)
+        {
+            used[j] = true;
+            order.push(j);
+        }
+    }
+    order.extend((0..rows.len()).filter(|&j| !used[j]));
+
+    let mut current: Vec<usize> = (0..rows.len()).collect();
+    let mut moved = false;
+    for (target, &row) in order.iter().enumerate() {
+        let Some(position) = current.iter().position(|&r| r == row) else {
+            continue;
+        };
+        if position == target {
+            continue;
+        }
+        let key = row_key(&rows[row]);
+        let id = rows[row]
+            .id
+            .as_deref()
+            .with_context(|| format!("Remote {} of flow '{}' has no ID", describe(&key), alias))?;
+        for _ in target..position {
+            client.raise_execution_priority(id).await.with_context(|| {
+                format!("Failed to move {} up in flow '{}'", describe(&key), alias)
+            })?;
+        }
+        let r = current.remove(position);
+        current.insert(target, r);
+        moved = true;
+    }
+    if moved {
+        crate::utils::ui::log_line(format!(
+            "    {} Reordered the executions of flow {}",
+            SUCCESS_UPDATE, alias
+        ));
     }
     Ok(())
 }
@@ -284,7 +356,10 @@ async fn add_execution(
     if exec.requirement.is_some() {
         updated.requirement = exec.requirement.clone();
     }
-    updated.priority = Some(priority);
+    // Keycloak 24 lists no priority and rejects it: the order is enforced afterwards.
+    if updated.priority.is_some() {
+        updated.priority = Some(priority);
+    }
     client
         .update_flow_execution(flow_alias, &updated)
         .await
@@ -370,18 +445,53 @@ mod tests {
                             StatusCode::NO_CONTENT.into_response()
                         }
                         ("PUT", p) if p.ends_with("/executions") => {
-                            if let Some(row) = st.rows.iter_mut().find(|r| r["id"] == body["id"]) {
-                                *row = body;
+                            let Some(row) = st.rows.iter_mut().find(|r| r["id"] == body["id"])
+                            else {
+                                return StatusCode::NOT_FOUND.into_response();
+                            };
+                            // Keycloak 24 rows have no priority, and it rejects one.
+                            if row.get("priority").is_none() && body.get("priority").is_some() {
+                                return StatusCode::BAD_REQUEST.into_response();
+                            }
+                            *row = body;
+                            StatusCode::NO_CONTENT.into_response()
+                        }
+                        ("POST", p) if p.ends_with("/raise-priority") => {
+                            let id = p
+                                .trim_start_matches("/executions/")
+                                .trim_end_matches("/raise-priority");
+                            let index = |r: &serde_json::Value| r["index"].as_i64();
+                            let Some(current) = st
+                                .rows
+                                .iter()
+                                .find(|r| r["id"] == json!(id))
+                                .and_then(index)
+                            else {
+                                return StatusCode::NOT_FOUND.into_response();
+                            };
+                            if current > 0 {
+                                for row in st.rows.iter_mut() {
+                                    if index(row) == Some(current - 1) {
+                                        row["index"] = json!(current);
+                                    } else if row["id"] == json!(id) {
+                                        row["index"] = json!(current - 1);
+                                    }
+                                }
                             }
                             StatusCode::NO_CONTENT.into_response()
                         }
                         ("POST", "/executions") => {
                             let id = format!("new-{}", st.rows.len());
+                            let legacy = st.rows.iter().any(|r| r.get("priority").is_none());
                             let mut row = json!({
                                 "id": id, "level": 0,
                                 "requirement": body["requirement"],
-                                "priority": body["priority"],
                             });
+                            if legacy {
+                                row["index"] = json!(st.rows.len());
+                            } else {
+                                row["priority"] = body["priority"].clone();
+                            }
                             if body["authenticatorFlow"] == json!(true) {
                                 row["authenticationFlow"] = json!(true);
                                 row["flowId"] = body["flowId"].clone();
@@ -472,6 +582,67 @@ mod tests {
             Some("inline-flow")
         );
         assert_eq!(c.known_flow_id("f").as_deref(), Some("flow-id"));
+    }
+
+    /// Keycloak 24: rows have an `index` but no `priority`, and a PUT with a priority fails.
+    #[tokio::test]
+    async fn test_reconcile_without_priorities_reorders_by_index() {
+        let (url, state) = start(MockKeycloak {
+            built_in: false,
+            rows: vec![
+                json!({"id": "cookie", "providerId": "auth-cookie", "requirement": "ALTERNATIVE", "index": 0, "level": 0}),
+                json!({"id": "otp", "providerId": "auth-otp-form", "requirement": "REQUIRED", "index": 1, "level": 0}),
+                json!({"id": "kerberos", "providerId": "auth-spnego", "requirement": "DISABLED", "index": 2, "level": 0}),
+            ],
+            calls: vec![],
+        })
+        .await;
+        let c = client(url);
+        let desired = flow(json!([
+            {"authenticator": "auth-spnego", "requirement": "DISABLED"},
+            {"authenticator": "auth-otp-form", "requirement": "ALTERNATIVE"},
+            {"authenticator": "auth-cookie", "requirement": "ALTERNATIVE"},
+            {"authenticator": "auth-username-password-form", "requirement": "REQUIRED"}
+        ]));
+        reconcile(&c, &desired, "flow-id").await.unwrap();
+
+        {
+            let st = state.lock().unwrap();
+            let mut ordered: Vec<_> = st.rows.iter().collect();
+            ordered.sort_by_key(|r| r["index"].as_i64());
+            let providers: Vec<_> = ordered.iter().map(|r| r["providerId"].clone()).collect();
+            assert_eq!(
+                providers,
+                vec![
+                    json!("auth-spnego"),
+                    json!("auth-otp-form"),
+                    json!("auth-cookie"),
+                    json!("auth-username-password-form")
+                ]
+            );
+            let otp = st.rows.iter().find(|r| r["id"] == "otp").unwrap();
+            assert_eq!(otp["requirement"], "ALTERNATIVE");
+            assert!(st.rows.iter().all(|r| r.get("priority").is_none()));
+            // Only the requirement change was sent; the order needed three moves up.
+            let puts = st.calls.iter().filter(|c| c.starts_with("PUT")).count();
+            assert_eq!(puts, 1, "{:?}", st.calls);
+            let raises = st
+                .calls
+                .iter()
+                .filter(|c| c.ends_with("/raise-priority"))
+                .count();
+            assert_eq!(raises, 3, "{:?}", st.calls);
+        }
+
+        // Already in order: nothing to do.
+        reconcile(&c, &desired, "flow-id").await.unwrap();
+        let st = state.lock().unwrap();
+        let raises_after = st
+            .calls
+            .iter()
+            .filter(|c| c.ends_with("/raise-priority"))
+            .count();
+        assert_eq!(raises_after, 3, "{:?}", st.calls);
     }
 
     #[tokio::test]

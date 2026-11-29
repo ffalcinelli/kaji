@@ -110,15 +110,19 @@ Running tests will automatically install the Git hooks in your `.git/hooks` dire
 
 ### Live Keycloak tests
 
-`tests/real_integration_test.rs` runs against a real Keycloak (pinned to **26.8.0** in `docker-compose.yml`). The tests are skipped unless `KAJI_IT_URL` is set:
+`tests/real_integration_test.rs` runs against a real Keycloak (**26.8.2** by default in `docker-compose.yml`). The tests are skipped unless `KAJI_IT_URL` is set:
 
 ```bash
 # Ports are configurable in case 8080/9000 are taken
 KAJI_IT_PORT=8180 KAJI_IT_MGMT_PORT=9180 docker compose up -d --wait
-KAJI_IT_URL=http://localhost:8180 cargo test --test real_integration_test
+KAJI_IT_URL=http://localhost:8180 cargo test --test real_integration_test -- --test-threads=1
+
+# Another supported version (KAJI_IT_KEYCLOAK_VERSION also checks the detected version)
+KAJI_IT_IMAGE=quay.io/keycloak/keycloak:24.0 KAJI_IT_PORT=8180 KAJI_IT_MGMT_PORT=9180 docker compose up -d --wait
+KAJI_IT_URL=http://localhost:8180 KAJI_IT_KEYCLOAK_VERSION=24.0 cargo test --test real_integration_test -- --test-threads=1
 ```
 
-Tests marked `#[ignore = "known bug: ..."]` document confirmed defects that are not fixed yet (see the Known Issues section in [AGENTS.md](AGENTS.md)). In CI they run in the `Live Keycloak` workflow (on `main`, manual dispatch, or PRs labeled `live-tests`).
+Tests marked `#[ignore = "known bug: ..."]` document confirmed defects that are not fixed yet (see the Known Issues section in [AGENTS.md](AGENTS.md)). In CI they run in the `Live Keycloak` workflow against Keycloak 24.0, 25.0, 26.0 and 26.8.2 (on `main`, manual dispatch, or PRs labeled `live-tests`).
 
 ---
 
@@ -223,9 +227,17 @@ auth_realm = "master"
 # (optional; also --allow-insecure-http or KAJI_ALLOW_INSECURE_HTTP). HTTPS is otherwise
 # required except for localhost, 127.0.0.1 and ::1.
 allow_insecure_http = false
+
+# Keycloak server version, used instead of detecting it from the server info (optional;
+# also --keycloak-version or KAJI_KEYCLOAK_VERSION). Useful for admins without view-system.
+keycloak_version = "26.8.2"
+
+# Continue when the server version is unsupported or older than the workspace version
+# (optional; also --allow-version-mismatch or KAJI_ALLOW_VERSION_MISMATCH)
+allow_version_mismatch = false
 ```
 
-Profiles accept `auth_realm` and `allow_insecure_http` as well.
+Profiles accept `auth_realm`, `allow_insecure_http` and `keycloak_version` as well.
 
 `kaji` refreshes its admin access token automatically during long runs, retries transient Keycloak responses (HTTP 429/503, honoring `Retry-After`; HTTP 502/504 and connection errors only for requests that are safe to repeat, never a POST that may already have been processed), and fetches paginated lists such as users completely.
 
@@ -241,6 +253,7 @@ When resolving settings, `kaji` merges settings from different sources in the fo
 
 ```text
 workspace/
+├── kaji.workspace.yaml        # Keycloak version the files target (written by inspect)
 ├── .secrets                   # Default secrets file
 ├── profiles/
 │   └── prod.yaml              # Profile definition
@@ -252,6 +265,34 @@ workspace/
     └── roles/
         └── admin.yaml
 ```
+
+### Keycloak Versions
+
+kaji supports **Keycloak 24 and later**. Every release is tested against Keycloak 24.0, 25.0, 26.0 and 26.8.2.
+
+`kaji inspect` records the server version in `kaji.workspace.yaml` at the root of the workspace:
+
+```yaml
+format: 1
+keycloakVersion: 26.8.2
+```
+
+Before talking to the server, `plan`, `drift` and `apply` compare that version with the server's (read from `GET /admin/serverinfo`, or set with `--keycloak-version`):
+
+| Server vs. workspace | Result |
+| :--- | :--- |
+| Same `major.minor` | OK |
+| Server newer | Warning: review the plan for settings that changed between the versions |
+| Server older | Error: downgrades are not supported |
+| Server older than 24 | Error: unsupported version |
+| Workspace version unknown | Warning, with how to record it |
+| Server version unknown | Warning: the check is skipped (pass `--keycloak-version`) |
+
+`--allow-version-mismatch` turns the errors into warnings.
+
+Differences kaji handles for you:
+- On Keycloak 24, execution priorities cannot be set directly, so the declared order of flow executions is applied by moving executions up one position at a time.
+- Built-in client scopes added by newer versions (`basic`, `organization`, `kc-admin-api`, ...) are never pruned.
 
 ---
 
@@ -439,6 +480,8 @@ Failed to inspect realm 'demo'
 ```
 
 When the provider is used in a nested sub-flow, the message lists the flow's sub-flows instead.
+
+**Listing users fails with `400 Bad Request`** (`Cannot parse the JSON`, or `For more on this error consult the server log`): Keycloak 26.0 and older fail the whole user list when an enabled user federation provider (LDAP, Kerberos) cannot be reached. kaji names the enabled providers. Check that the Keycloak server can reach them, or disable the ones you no longer use.
 
 ---
 

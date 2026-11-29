@@ -23,6 +23,8 @@ async fn test_init_client_fail() {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -50,6 +52,8 @@ async fn test_init_client_missing_server_url() {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -84,6 +88,8 @@ async fn test_init_client_missing_credentials() {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -120,6 +126,8 @@ async fn test_run_app_plan_non_existent() {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -150,6 +158,8 @@ async fn test_run_app_apply_non_existent() {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 

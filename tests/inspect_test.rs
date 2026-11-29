@@ -50,6 +50,51 @@ async fn test_inspect() {
     let realm_content =
         fs::read_to_string(workspace_dir.join("test-realm").join("realm.yaml")).unwrap();
     assert!(realm_content.contains("test-realm"));
+
+    // The exported files target the server's Keycloak version.
+    let meta = kaji::version::WorkspaceMeta::read(&workspace_dir)
+        .await
+        .unwrap()
+        .expect("kaji.workspace.yaml missing");
+    assert_eq!(
+        meta.keycloak_version,
+        Some(kaji::version::KeycloakVersion::new(26, 8, 2))
+    );
+}
+
+#[tokio::test]
+async fn test_inspect_updates_the_recorded_version() {
+    let mock_url = start_mock_server().await;
+    let mut client = KeycloakClient::new(mock_url);
+    client.set_target_realm("test-realm".to_string());
+    client
+        .login("admin-cli", Some("secret"), None, None)
+        .await
+        .unwrap();
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join(kaji::version::WORKSPACE_FILE),
+        "format: 1\nkeycloakVersion: 25.0.6\n",
+    )
+    .unwrap();
+    // `--keycloak-version` overrides detection.
+    client.set_server_version(kaji::version::KeycloakVersion::new(26, 0, 7));
+    inspect::run(
+        &client,
+        dir.path().to_path_buf(),
+        &["test-realm".to_string()],
+        true,
+    )
+    .await
+    .unwrap();
+    let meta = kaji::version::WorkspaceMeta::read(dir.path())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        meta.keycloak_version,
+        Some(kaji::version::KeycloakVersion::new(26, 0, 7))
+    );
 }
 
 #[tokio::test]

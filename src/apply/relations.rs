@@ -1,6 +1,6 @@
 //! Reconciliation of relationships that Keycloak's main create/update endpoints ignore.
 //!
-//! Verified against Keycloak 26.8.0: a client's `defaultClientScopes`/`optionalClientScopes`
+//! Verified against Keycloak 24.0, 25.0, 26.0 and 26.8.2: a client's `defaultClientScopes`/`optionalClientScopes`
 //! are only honored when the client is created, so later changes go through the dedicated
 //! `/clients/{id}/{default,optional}-client-scopes/{scopeId}` endpoints.
 
