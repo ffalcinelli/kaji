@@ -974,6 +974,29 @@ client_id: "test-client"
     }
 
     #[tokio::test]
+    async fn test_load_profile_unreadable_file_is_reported() {
+        // Only a missing `.yaml` falls back to `.yml`: other errors are reported.
+        let dir = tempdir().unwrap();
+        let profiles_dir = dir.path().join("profiles");
+        std::fs::create_dir_all(profiles_dir.join("prod.yaml")).unwrap();
+        std::fs::write(profiles_dir.join("prod.yml"), "server_url: http://x\n").unwrap();
+        let err = load_profile(dir.path(), "prod").await.unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("Failed to read profile file"), "{msg}");
+        assert!(msg.contains("prod.yaml"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn test_load_profile_yml_fallback() {
+        let dir = tempdir().unwrap();
+        let profiles_dir = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+        std::fs::write(profiles_dir.join("dev.yml"), "server_url: http://dev\n").unwrap();
+        let profile = load_profile(dir.path(), "dev").await.unwrap();
+        assert_eq!(profile.server_url, "http://dev");
+    }
+
+    #[tokio::test]
     async fn test_load_profile_invalid_yaml() {
         let dir = tempdir().unwrap();
         let workspace = dir.path();

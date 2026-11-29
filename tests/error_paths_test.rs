@@ -1086,3 +1086,18 @@ async fn unreachable_user_federation_is_named() {
     let msg = format!("{:#}", c.get_users().await.unwrap_err());
     assert!(!msg.contains("federation"), "{msg}");
 }
+
+#[tokio::test]
+async fn conflict_adoption_updates_the_existing_resource() {
+    let url = conflict_server(
+        (200, json!([{"id": "c1", "clientId": "app"}])),
+        (204, json!({})),
+    )
+    .await;
+    let dir = tempdir().unwrap();
+    write(&dir.path().join("clients/app.yaml"), "clientId: app\n");
+    let c = client(url);
+    apply::generic::apply_resources::<ClientRepresentation>(ctx(&c, dir.path()))
+        .await
+        .unwrap();
+}
