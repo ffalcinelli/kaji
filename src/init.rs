@@ -5,12 +5,64 @@ use crate::utils::ui::Ui;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// Runs the initialization command to scaffold a configuration file.
+/// Values read from the environment to prefill the configuration.
+#[derive(Debug, Clone, Default)]
+pub struct EnvDefaults {
+    /// `KEYCLOAK_URL`.
+    pub server: Option<String>,
+    /// `KEYCLOAK_REALMS` (comma-separated).
+    pub realms: Option<String>,
+    /// `KEYCLOAK_USER`.
+    pub user: Option<String>,
+    /// `KEYCLOAK_CLIENT_ID`.
+    pub client_id: Option<String>,
+    /// `KAJI_PROFILE`.
+    pub profile: Option<String>,
+    /// `VAULT_ADDR`.
+    pub vault_addr: Option<String>,
+    /// `VAULT_TOKEN`.
+    pub vault_token: Option<String>,
+    /// `KAJI_WORKSPACE`.
+    pub workspace: Option<String>,
+}
+
+impl EnvDefaults {
+    /// Reads the defaults from the process environment.
+    pub fn from_env() -> Self {
+        let var = |name: &str| std::env::var(name).ok();
+        Self {
+            server: var("KEYCLOAK_URL"),
+            realms: var("KEYCLOAK_REALMS"),
+            user: var("KEYCLOAK_USER"),
+            client_id: var("KEYCLOAK_CLIENT_ID"),
+            profile: var("KAJI_PROFILE"),
+            vault_addr: var("VAULT_ADDR"),
+            vault_token: var("VAULT_TOKEN"),
+            workspace: var("KAJI_WORKSPACE"),
+        }
+    }
+}
+
+/// Runs the initialization command to scaffold a configuration file, prefilled from the
+/// process environment.
 ///
 /// # Errors
 /// Returns an error if the output file already exists (and overwrite is declined),
 /// or if serialization/writing fails.
 pub async fn run(interactive: bool, output: Option<PathBuf>, ui: &dyn Ui) -> Result<()> {
+    run_with_env(interactive, output, ui, EnvDefaults::from_env()).await
+}
+
+/// Runs the initialization command with explicit environment defaults.
+///
+/// # Errors
+/// See [`run`].
+pub async fn run_with_env(
+    interactive: bool,
+    output: Option<PathBuf>,
+    ui: &dyn Ui,
+    env: EnvDefaults,
+) -> Result<()> {
     // 1. Determine output path
     let output_path = if let Some(path) = output {
         path
@@ -50,14 +102,16 @@ pub async fn run(interactive: bool, output: Option<PathBuf>, ui: &dyn Ui) -> Res
     }
 
     // 3. Prefill values from environment
-    let env_server = std::env::var("KEYCLOAK_URL").ok();
-    let env_realms = std::env::var("KEYCLOAK_REALMS").ok();
-    let env_user = std::env::var("KEYCLOAK_USER").ok();
-    let env_client_id = std::env::var("KEYCLOAK_CLIENT_ID").ok();
-    let env_profile = std::env::var("KAJI_PROFILE").ok();
-    let env_vault_addr = std::env::var("VAULT_ADDR").ok();
-    let env_vault_token = std::env::var("VAULT_TOKEN").ok();
-    let env_workspace = std::env::var("KAJI_WORKSPACE").ok();
+    let EnvDefaults {
+        server: env_server,
+        realms: env_realms,
+        user: env_user,
+        client_id: env_client_id,
+        profile: env_profile,
+        vault_addr: env_vault_addr,
+        vault_token: env_vault_token,
+        workspace: env_workspace,
+    } = env;
 
     let mut config = Config::default();
 
@@ -575,10 +629,6 @@ mod tests {
         let dir = tempdir().unwrap();
         let output_path = dir.path().join("kaji.toml");
 
-        unsafe {
-            std::env::set_var("KEYCLOAK_REALMS", "realm1, realm2");
-        }
-
         let ui = MockUi {
             inputs: Mutex::new(vec![]),
             confirms: Mutex::new(vec![]),
@@ -586,11 +636,14 @@ mod tests {
             passwords: Mutex::new(vec![]),
         };
 
-        let result = run(false, Some(output_path.clone()), &ui).await;
-        unsafe {
-            std::env::remove_var("KEYCLOAK_REALMS");
-        }
-        result.unwrap();
+        // No process environment mutation: tests run in parallel threads.
+        let env = EnvDefaults {
+            realms: Some("realm1, realm2".to_string()),
+            ..EnvDefaults::default()
+        };
+        run_with_env(false, Some(output_path.clone()), &ui, env)
+            .await
+            .unwrap();
 
         let content = tokio::fs::read_to_string(&output_path).await.unwrap();
         let config: Config = toml::from_str(&content).unwrap();

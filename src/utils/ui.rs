@@ -375,8 +375,8 @@ impl Ui for MockUi {
             if p.is_empty() {
                 return Err(anyhow::anyhow!("Mock passwords missing"));
             }
-            // Minimize secret copying/retention in memory.
-            p.swap_remove(0)
+            // Queued in order, like the other inputs.
+            p.remove(0)
         };
         // Break taint by creating a new string from chars to satisfy CodeQL.
         Ok(res.chars().collect())

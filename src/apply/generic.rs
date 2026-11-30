@@ -210,7 +210,7 @@ where
                     }
                 }
 
-                let mut final_id = None;
+                let final_id;
                 if let Some(id) = id_opt {
                     rep.set_id(Some(id.clone()));
                     client.update_resource(id, &rep).await.with_context(|| {
@@ -260,41 +260,50 @@ where
                                 }
                             }
                         }
+                        // Keycloak may have created the resource itself (e.g. a sub-flow
+                        // imported with its parent flow): adopt the existing one and update it.
+                        Err(err) if is_conflict(&err) => {
+                            let failed =
+                                || format!("Failed to create {} '{}'", T::LABEL, rep.get_name());
+                            let exists = || {
+                                format!("{} '{}' already exists (409)", T::LABEL, rep.get_name())
+                            };
+                            client.invalidate_resource_cache::<T>();
+                            let fresh_resources = client
+                                .get_resources::<T>()
+                                .await
+                                .with_context(|| format!("{} and looking it up failed", exists()))
+                                .with_context(failed)?;
+                            let Some(existing_id) = fresh_resources
+                                .into_iter()
+                                .find(|r| r.get_identity() == Some(identity.clone()))
+                                .and_then(|r| r.get_id().map(str::to_string))
+                            else {
+                                return Err(err)
+                                    .context(UNLISTED_CONFLICT_HINT)
+                                    .with_context(failed);
+                            };
+                            let mut update_rep = rep.clone();
+                            update_rep.set_id(Some(existing_id.clone()));
+                            client
+                                .update_resource(&existing_id, &update_rep)
+                                .await
+                                .with_context(|| {
+                                    format!("{} and updating the existing one failed", exists())
+                                })
+                                .with_context(failed)?;
+                            crate::utils::ui::report(&pb, format!(
+                                "  {} Reconciled existing {} {} (adopted after conflict)",
+                                SUCCESS_UPDATE,
+                                T::LABEL,
+                                rep.get_name()
+                            ));
+                            final_id = Some(existing_id);
+                        }
                         Err(err) => {
-                            let mut adopted = false;
-                            if is_conflict(&err) {
-                                client.invalidate_resource_cache::<T>();
-                                if let Ok(fresh_resources) = client.get_resources::<T>().await {
-                                    if let Some(fresh) = fresh_resources
-                                        .into_iter()
-                                        .find(|r| r.get_identity() == Some(identity.clone()))
-                                    {
-                                        if let Some(existing_id) = fresh.get_id() {
-                                            let mut update_rep = rep.clone();
-                                            update_rep.set_id(Some(existing_id.to_string()));
-                                            if let Ok(()) = client
-                                                .update_resource(existing_id, &update_rep)
-                                                .await
-                                            {
-                                                crate::utils::ui::report(&pb, format!(
-                                                    "  {} Reconciled existing {} {} (adopted after conflict)",
-                                                    SUCCESS_UPDATE,
-                                                    T::LABEL,
-                                                    rep.get_name()
-                                                ));
-                                                final_id = Some(existing_id.to_string());
-                                                adopted = true;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if !adopted {
-                                return Err(err).with_context(|| {
-                                    format!("Failed to create {} '{}'", T::LABEL, rep.get_name())
-                                });
-                            }
+                            return Err(err).with_context(|| {
+                                format!("Failed to create {} '{}'", T::LABEL, rep.get_name())
+                            });
                         }
                     }
                 }
@@ -404,6 +413,10 @@ where
 
     Ok(())
 }
+
+/// Hint for a 409 on create when Keycloak does not list a resource with the same identity.
+const UNLISTED_CONFLICT_HINT: &str = "Hint: Keycloak reports a conflict with a resource it does \
+     not list under this identity (e.g. a user with the same email): rename or remove one of them";
 
 /// Warning shown when a resource was applied but reading it back (to sync server-side defaults
 /// into the local file) failed.

@@ -88,6 +88,25 @@ pub struct Profile {
     pub allow_insecure_http: Option<bool>,
 }
 
+/// Reads the first of `paths` that exists, returning its path and content. Only a missing file
+/// moves on to the next candidate (no existence check first, so no TOCTOU race): any other I/O
+/// error, such as a permission problem, is reported with the file's path.
+async fn read_first_existing(
+    paths: &[std::path::PathBuf],
+    what: &str,
+) -> Result<Option<(std::path::PathBuf, String)>> {
+    for path in paths {
+        match tokio::fs::read_to_string(path).await {
+            Ok(content) => return Ok(Some((path.clone(), content))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to read {}: {:?}", what, path));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Loads a profile configuration file from the `profiles/` directory in the workspace.
 ///
 /// # Errors
@@ -97,17 +116,19 @@ pub async fn load_profile(workspace: &std::path::Path, name: &str) -> Result<Pro
     let yaml_path = profiles_dir.join(format!("{}.yaml", name));
     let yml_path = profiles_dir.join(format!("{}.yml", name));
 
-    let profile_path = if tokio::fs::try_exists(&yaml_path).await.unwrap_or(false) {
-        yaml_path
-    } else if tokio::fs::try_exists(&yml_path).await.unwrap_or(false) {
-        yml_path
-    } else {
-        yaml_path
+    let Some((profile_path, content)) =
+        read_first_existing(&[yaml_path.clone(), yml_path], "profile file").await?
+    else {
+        return Err(anyhow::anyhow!(
+            "Hint: create it, or check the --profile name and the workspace directory"
+        ))
+        .with_context(|| {
+            format!(
+                "Failed to read profile file: {:?} does not exist",
+                yaml_path
+            )
+        });
     };
-
-    let content = tokio::fs::read_to_string(&profile_path)
-        .await
-        .with_context(|| format!("Failed to read profile file: {:?}", profile_path))?;
     let profile: Profile = serde_yaml::from_str(&content)
         .with_context(|| format!("Failed to parse profile file: {:?}", profile_path))?;
     Ok(profile)
@@ -119,27 +140,22 @@ pub async fn load_profile(workspace: &std::path::Path, name: &str) -> Result<Pro
 /// # Errors
 /// Returns an error if the config file fails to read or parse as TOML.
 pub async fn load_config_file(custom_path: Option<&std::path::Path>) -> Result<Config> {
-    let path = if let Some(p) = custom_path {
-        Some(p.to_path_buf())
+    let found = if let Some(p) = custom_path {
+        // An explicit path must exist.
+        let content = tokio::fs::read_to_string(p)
+            .await
+            .with_context(|| format!("Failed to read config file: {:?}", p))?;
+        Some((p.to_path_buf(), content))
     } else {
-        let cwd = std::env::current_dir()?;
-        let kaji_toml = cwd.join("kaji.toml");
-        if tokio::fs::try_exists(&kaji_toml).await.unwrap_or(false) {
-            Some(kaji_toml)
-        } else {
-            let dot_kaji_toml = cwd.join(".kaji.toml");
-            if tokio::fs::try_exists(&dot_kaji_toml).await.unwrap_or(false) {
-                Some(dot_kaji_toml)
-            } else {
-                None
-            }
-        }
+        let cwd = std::env::current_dir().context("Failed to read the current directory")?;
+        read_first_existing(
+            &[cwd.join("kaji.toml"), cwd.join(".kaji.toml")],
+            "config file",
+        )
+        .await?
     };
 
-    if let Some(config_path) = path {
-        let content = tokio::fs::read_to_string(&config_path)
-            .await
-            .with_context(|| format!("Failed to read config file: {:?}", config_path))?;
+    if let Some((config_path, content)) = found {
         let config: Config = toml::from_str(&content)
             .with_context(|| format!("Failed to parse config file: {:?}", config_path))?;
         Ok(config)
@@ -889,10 +905,41 @@ client_id: "test-client"
         let dir = tempdir().unwrap();
         let workspace = dir.path();
 
-        let result = load_profile(workspace, "non_existent").await;
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Failed to read profile file:"));
+        let err = load_profile(workspace, "non_existent").await.unwrap_err();
+        let msg = crate::utils::ui::format_error(&err);
+        assert!(
+            msg.contains("Failed to read profile file:")
+                && msg.contains("non_existent.yaml")
+                && msg.contains("does not exist"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("Hint: create it, or check the --profile name"),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_load_profile_unreadable_file_is_reported() {
+        // Only a missing `.yaml` falls back to `.yml`: other errors are reported.
+        let dir = tempdir().unwrap();
+        let profiles_dir = dir.path().join("profiles");
+        std::fs::create_dir_all(profiles_dir.join("prod.yaml")).unwrap();
+        std::fs::write(profiles_dir.join("prod.yml"), "server_url: http://x\n").unwrap();
+        let err = load_profile(dir.path(), "prod").await.unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("Failed to read profile file"), "{msg}");
+        assert!(msg.contains("prod.yaml"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn test_load_profile_yml_fallback() {
+        let dir = tempdir().unwrap();
+        let profiles_dir = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+        std::fs::write(profiles_dir.join("dev.yml"), "server_url: http://dev\n").unwrap();
+        let profile = load_profile(dir.path(), "dev").await.unwrap();
+        assert_eq!(profile.server_url, "http://dev");
     }
 
     #[tokio::test]
