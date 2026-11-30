@@ -72,6 +72,8 @@ client_secret: "secret"
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -105,6 +107,7 @@ async fn test_init_secrets_with_profile() -> Result<()> {
         timeout: None,
         auth_realm: None,
         allow_insecure_http: None,
+        keycloak_version: None,
     };
 
     let cli = Cli {
@@ -125,6 +128,8 @@ async fn test_init_secrets_with_profile() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 
@@ -152,6 +157,7 @@ async fn test_init_secrets_with_vault() -> Result<()> {
         timeout: None,
         auth_realm: None,
         allow_insecure_http: None,
+        keycloak_version: None,
     };
 
     let cli = Cli {
@@ -172,6 +178,8 @@ async fn test_init_secrets_with_vault() -> Result<()> {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 

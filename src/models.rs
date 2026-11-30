@@ -74,7 +74,7 @@ pub trait KeycloakResource {
     /// Clears read-only or server-assigned metadata fields prior to export.
     fn clear_metadata(&mut self) {}
     /// True if Keycloak's update endpoint leaves fields omitted from the body unchanged
-    /// (verified against Keycloak 26.8.0). Roles, groups and identity providers instead reset
+    /// (verified against Keycloak 24.0 to 26.8.2). Roles, groups and identity providers instead reset
     /// omitted fields, so a partial local file there really removes values.
     const PARTIAL_UPDATES: bool = false;
 }

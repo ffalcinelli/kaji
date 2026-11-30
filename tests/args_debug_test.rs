@@ -21,6 +21,8 @@ fn test_cli_debug_obfuscation() {
         concurrency: None,
         auth_realm: None,
         allow_insecure_http: false,
+        keycloak_version: None,
+        allow_version_mismatch: false,
         explicit_args: vec![],
     };
 

@@ -59,6 +59,14 @@ pub struct Cli {
     #[arg(long, env = "KAJI_ALLOW_INSECURE_HTTP", global = true)]
     pub allow_insecure_http: bool,
 
+    /// Keycloak server version (e.g. 26.8.2), used instead of detecting it from the server info
+    #[arg(long, env = "KAJI_KEYCLOAK_VERSION", global = true)]
+    pub keycloak_version: Option<String>,
+
+    /// Continue when the server version is unsupported or older than the workspace version
+    #[arg(long, env = "KAJI_ALLOW_VERSION_MISMATCH", global = true)]
+    pub allow_version_mismatch: bool,
+
     /// HashiCorp Vault URL
     #[arg(long, env = "VAULT_ADDR", global = true)]
     pub vault_addr: Option<String>,
@@ -86,6 +94,7 @@ impl Cli {
         "client_id",
         "client_secret",
         "auth_realm",
+        "keycloak_version",
         "vault_addr",
         "vault_token",
     ];
@@ -137,6 +146,8 @@ impl fmt::Debug for Cli {
             concurrency,
             auth_realm,
             allow_insecure_http,
+            keycloak_version,
+            allow_version_mismatch,
             vault_addr,
             vault_token,
             config,
@@ -156,6 +167,8 @@ impl fmt::Debug for Cli {
             .field("concurrency", concurrency)
             .field("auth_realm", auth_realm)
             .field("allow_insecure_http", allow_insecure_http)
+            .field("keycloak_version", keycloak_version)
+            .field("allow_version_mismatch", allow_version_mismatch)
             .field("vault_addr", vault_addr)
             .field("vault_token", &vault_token.as_ref().map(|_| "********"))
             .field("config", config)
@@ -283,6 +296,10 @@ pub struct Config {
     pub auth_realm: Option<String>,
     /// Allow plain HTTP connections to non-local Keycloak servers
     pub allow_insecure_http: Option<bool>,
+    /// Keycloak server version, used instead of detecting it
+    pub keycloak_version: Option<String>,
+    /// Continue when the server version is unsupported or older than the workspace version
+    pub allow_version_mismatch: Option<bool>,
     /// HashiCorp Vault URL
     pub vault_addr: Option<String>,
     /// HashiCorp Vault Token

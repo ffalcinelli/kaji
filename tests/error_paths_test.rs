@@ -1044,6 +1044,72 @@ async fn conflict_without_a_listed_resource_keeps_the_conflict() {
 }
 
 #[tokio::test]
+async fn unreachable_user_federation_is_named() {
+    // Keycloak 24.0-26.0 answer this when an enabled LDAP provider cannot be reached.
+    let users_error = (
+        "GET /admin/realms/r/users",
+        400,
+        json!({"error": "unknown_error", "error_description": "Cannot parse the JSON"}),
+    );
+    let c = client(
+        start(vec![
+            users_error.clone(),
+            (
+                "GET /admin/realms/r/components",
+                200,
+                json!([
+                    {"id": "l1", "name": "corp-ldap", "providerId": "ldap",
+                     "providerType": "org.keycloak.storage.UserStorageProvider",
+                     "config": {"enabled": ["true"]}},
+                    {"id": "l2", "name": "old-ldap", "providerId": "ldap",
+                     "providerType": "org.keycloak.storage.UserStorageProvider",
+                     "config": {"enabled": ["false"]}},
+                    {"id": "k1", "name": "rsa", "providerId": "rsa-generated",
+                     "providerType": "org.keycloak.keys.KeyProvider"}
+                ]),
+            ),
+        ])
+        .await,
+    );
+    let err = c.get_users().await.unwrap_err();
+    let msg = kaji::utils::ui::format_error(&err);
+    assert_contains(
+        &msg,
+        "user federation providers that may be unreachable: corp-ldap",
+    );
+    assert!(!msg.contains("old-ldap"), "{msg}");
+    assert_contains(&msg, "Cannot parse the JSON");
+    assert_contains(&msg, "Hint: check that the Keycloak server can reach");
+
+    // Without federation providers the error is left as is.
+    let c = client(start(vec![users_error.clone()]).await);
+    let msg = format!("{:#}", c.get_users().await.unwrap_err());
+    assert!(!msg.contains("federation"), "{msg}");
+
+    // If the components cannot be listed either (an admin without view-realm), the user list
+    // error is still the one reported.
+    let c = client(
+        start(vec![
+            users_error,
+            (
+                "GET /admin/realms/r/components",
+                403,
+                json!({"error": "HTTP 403 Forbidden"}),
+            ),
+        ])
+        .await,
+    );
+    let err = c.get_users().await.unwrap_err();
+    assert_eq!(
+        kaji::error::http_status(&err),
+        Some(reqwest::StatusCode::BAD_REQUEST)
+    );
+    let msg = format!("{:#}", err);
+    assert_contains(&msg, "Cannot parse the JSON");
+    assert!(!msg.contains("403"), "{msg}");
+}
+
+#[tokio::test]
 async fn conflict_adoption_updates_the_existing_resource() {
     let url = conflict_server(
         (200, json!([{"id": "c1", "clientId": "app"}])),
