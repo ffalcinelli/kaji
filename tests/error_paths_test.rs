@@ -1248,3 +1248,112 @@ async fn inspect_keeps_identity_providers_out_of_realm_yaml() {
     assert!(!realm.contains("containerId"), "{realm}");
     assert!(dir.path().join("r/identity-providers/corp.yaml").exists());
 }
+
+/// A remote resource `--prune` cannot delete is reported with its name and Keycloak's answer.
+#[tokio::test]
+async fn failed_prune_names_the_resource() {
+    let url = start(vec![
+        (
+            "GET /admin/realms/r/clients",
+            200,
+            json!([{"id": "c9", "clientId": "legacy-app"}]),
+        ),
+        (
+            "DELETE /admin/realms/r/clients/c9",
+            403,
+            json!({"error": "HTTP 403 Forbidden"}),
+        ),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("clients")).unwrap();
+    let c = client(url);
+    let err = apply::generic::apply_resources::<ClientRepresentation>(ApplyContext {
+        prune: true,
+        ..ctx(&c, dir.path())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(
+        kaji::error::http_status(&err),
+        Some(reqwest::StatusCode::FORBIDDEN)
+    );
+    assert_contains(
+        &format!("{:#}", err),
+        "Failed to prune clients 'legacy-app'",
+    );
+}
+
+/// With a profile overlay the merged value is base + overlay: writing Keycloak's enrichment back
+/// would copy profile values into the base file, so neither file is touched.
+#[tokio::test]
+async fn enrichment_is_not_written_back_through_an_overlay() {
+    let url = start(vec![
+        (
+            "GET /admin/realms/r/roles",
+            200,
+            json!([{"id": "x1", "name": "auditor"}]),
+        ),
+        (
+            "GET /admin/realms/r/roles-by-id/x1",
+            200,
+            json!({"id": "x1", "name": "auditor", "description": "Production auditors",
+                   "composite": false, "clientRole": false, "containerId": "r"}),
+        ),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("roles/auditor.yaml");
+    let overlay = dir.path().join("roles/auditor.prod.yaml");
+    write(&base, "name: auditor\n");
+    write(&overlay, "description: Production auditors\n");
+    let c = client(url);
+    let apply = |profile: Option<&str>| {
+        apply::generic::apply_resources::<RoleRepresentation>(ApplyContext {
+            profile: profile.map(str::to_string),
+            ..ctx(&c, dir.path())
+        })
+    };
+    apply(Some("prod")).await.unwrap();
+    assert_eq!(fs::read_to_string(&base).unwrap(), "name: auditor\n");
+    assert_eq!(
+        fs::read_to_string(&overlay).unwrap(),
+        "description: Production auditors\n"
+    );
+
+    // Without the profile the same enrichment is written back to the file.
+    apply(None).await.unwrap();
+    let written = fs::read_to_string(&base).unwrap();
+    assert_contains(&written, "composite: false");
+}
+
+/// Realm names come from the server: one that is not a safe directory name is skipped with a
+/// warning instead of being written outside the workspace.
+#[tokio::test]
+async fn inspect_skips_unsafe_realm_names() {
+    let c = client(
+        start(vec![
+            (
+                "GET /admin/realms",
+                200,
+                json!([{"realm": "r"}, {"realm": "../escape"}]),
+            ),
+            ("GET /admin/realms/r", 200, json!({"realm": "r"})),
+        ])
+        .await,
+    );
+    let root = tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    kaji::inspect::run_with_ui(&c, workspace.clone(), &[], true, Arc::new(MockUi::new()))
+        .await
+        .unwrap();
+    assert!(workspace.join("r/realm.yaml").exists());
+    assert!(!root.path().join("escape").exists());
+    let realm_dirs: Vec<_> = fs::read_dir(&workspace)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(realm_dirs, vec![std::ffi::OsString::from("r")]);
+}
