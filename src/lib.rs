@@ -967,10 +967,18 @@ client_id: "test-client"
         let dir = tempdir().unwrap();
         let workspace = dir.path();
 
-        let result = load_profile(workspace, "non_existent").await;
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("Failed to read profile file:"));
+        let err = load_profile(workspace, "non_existent").await.unwrap_err();
+        let msg = crate::utils::ui::format_error(&err);
+        assert!(
+            msg.contains("Failed to read profile file:")
+                && msg.contains("non_existent.yaml")
+                && msg.contains("does not exist"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("Hint: create it, or check the --profile name"),
+            "{msg}"
+        );
     }
 
     #[tokio::test]
