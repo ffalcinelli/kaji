@@ -1108,10 +1108,8 @@ fn location_id(response: &Response) -> Option<String> {
 /// True if repeating the request cannot change the outcome (safe to retry after a gateway
 /// error or a lost connection).
 fn is_idempotent(method: &reqwest::Method) -> bool {
-    matches!(
-        *method,
-        reqwest::Method::GET | reqwest::Method::HEAD | reqwest::Method::PUT
-    )
+    use reqwest::Method;
+    matches!(*method, Method::GET | Method::HEAD | Method::PUT)
 }
 
 fn backoff_delay(attempt: u32) -> Duration {
