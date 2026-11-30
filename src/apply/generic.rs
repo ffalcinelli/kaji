@@ -916,6 +916,44 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    /// Sub-flows with their own files are applied in an earlier tier than the flows using them.
+    #[tokio::test]
+    async fn test_flow_files_are_ordered_by_dependency() {
+        use crate::models::AuthenticationFlowRepresentation as Flow;
+        let dir = tempdir().unwrap();
+        let file = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            path
+        };
+        let uses = |alias: &str, sub: &str| {
+            format!(
+                "alias: {alias}\nauthenticationExecutions:\n- authenticatorFlow: true\n  flowAlias: {sub}\n"
+            )
+        };
+        let browser = file("browser.yaml", &uses("browser", "forms"));
+        let forms = file("forms.yaml", &uses("forms", "otp"));
+        let otp = file("otp.yaml", "alias: otp\n");
+        // References to flows without a file (built-in ones) do not delay a flow.
+        let direct = file("direct.yaml", &uses("direct", "builtin-sub"));
+        let tiers = order_files_topologically::<Flow>(
+            vec![browser.clone(), forms.clone(), otp.clone(), direct.clone()],
+            None,
+        )
+        .await;
+        assert_eq!(tiers, vec![vec![otp, direct], vec![forms], vec![browser]]);
+
+        // A cycle (rejected by validate) still applies every file, in one last tier; a file
+        // that does not parse is applied (and reported) with the first tier.
+        let a = file("a.yaml", &uses("a", "b"));
+        let b = file("b.yaml", &uses("b", "a"));
+        let broken = file("broken.yaml", "alias: [unterminated\n");
+        let tiers =
+            order_files_topologically::<Flow>(vec![a.clone(), b.clone(), broken.clone()], None)
+                .await;
+        assert_eq!(tiers, vec![vec![broken], vec![a, b]]);
+    }
+
     #[tokio::test]
     async fn test_append_secrets_names_unreadable_file() {
         let dir = tempfile::tempdir().unwrap();

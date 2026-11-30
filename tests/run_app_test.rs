@@ -676,3 +676,62 @@ async fn test_run_app_plan_requires_pending_migrations() -> Result<()> {
     run_app(plan(&[])?).await?;
     Ok(())
 }
+
+/// `--profile` takes the connection from `profiles/<name>.yaml`, resolving its placeholders
+/// from the profile's secrets file.
+#[tokio::test]
+async fn test_run_app_plan_with_a_profile() -> Result<()> {
+    let _lock = RUN_APP_TEST_MUTEX.lock().await;
+    let mock_url = common::start_mock_server().await;
+    let dir = tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("profiles"))?;
+    std::fs::write(
+        dir.path().join("profiles/prod.yaml"),
+        format!(
+            "server_url: \"{}\"\nclient_id: admin-cli\nclient_secret: \"${{PROD_KAJI_SECRET}}\"\nsecrets_file: .secrets.prod\n",
+            mock_url
+        ),
+    )?;
+    let workspace = dir.path().to_string_lossy().to_string();
+    let plan = || async {
+        let cli = Cli::try_parse_from_with_sources([
+            "kaji",
+            "plan",
+            "-w",
+            &workspace,
+            "--profile",
+            "prod",
+        ])?;
+        run_app(cli).await
+    };
+
+    // The mock only accepts the client secret `secret`.
+    std::fs::write(
+        dir.path().join(".secrets.prod"),
+        "PROD_KAJI_SECRET=secret\n",
+    )?;
+    plan().await?;
+
+    std::fs::write(dir.path().join(".secrets.prod"), "PROD_KAJI_SECRET=wrong\n")?;
+    let err = plan().await.unwrap_err();
+    assert_eq!(
+        kaji::error::http_status(&err),
+        Some(reqwest::StatusCode::UNAUTHORIZED),
+        "{err:#}"
+    );
+
+    let cli = Cli::try_parse_from_with_sources([
+        "kaji",
+        "plan",
+        "-w",
+        &workspace,
+        "--profile",
+        "staging",
+    ])?;
+    let msg = kaji::utils::ui::format_error(&run_app(cli).await.unwrap_err());
+    assert!(
+        msg.contains("staging.yaml") && msg.contains("does not exist"),
+        "{msg}"
+    );
+    Ok(())
+}

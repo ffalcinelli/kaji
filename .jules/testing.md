@@ -28,6 +28,7 @@ This document provides context and guidelines for Google Jules when writing, ref
         ```bash
         cargo tarpaulin
         ```
+    *   Tarpaulin's default (ptrace) engine does not attribute some executed lines: arguments of a multi-line `format!`, `..` in a destructuring pattern, a bare `let x;`, empty `_ => {}` arms. Before adding a test for an "uncovered" line, check whether an existing test already runs it; do not reshape code or add tests only to satisfy the tool. It can also crash (`A segfault occurred while executing tests`) on a run that passes when repeated.
 
 ## Guidelines for Writing Tests
 
@@ -41,4 +42,4 @@ This document provides context and guidelines for Google Jules when writing, ref
     1.  A validation test in [validate_test.rs](tests/validate_test.rs).
     2.  An integration test verifying planning and reconciliation in [plan_test.rs](tests/plan_test.rs) or [apply_test.rs](tests/apply_test.rs).
     3.  A model coverage test in [models_coverage_test.rs](tests/models_coverage_test.rs).
-    4.  Verification that total project code coverage meets the **95% threshold**. Avoid writing "fake" or empty test cases to inflate coverage; all tests must validate realistic execution, errors, or configuration edge cases.
+    4.  Verification that total project code coverage meets the **95% threshold**. Avoid writing "fake" or empty test cases to inflate coverage; all tests must validate realistic execution, errors, or configuration edge cases. A test must assert an outcome (a written file, a request, an error with its context), and it should fail when the behavior it covers is removed: check this by temporarily disabling the code under test.
