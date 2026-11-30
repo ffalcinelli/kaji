@@ -642,7 +642,9 @@ mod tests {
             "P",
             &mut secrets,
         )?;
-        assert!(yaml.contains("id: top") && !yaml.contains("m1"), "{yaml}");
+        // No message with the YAML: export output may hold secrets, and must not be logged.
+        assert!(yaml.contains("id: top"));
+        assert!(!yaml.contains("m1"));
         Ok(())
     }
 
