@@ -595,6 +595,10 @@ where
         }
     }
 
+    // Nested server IDs (e.g. `protocolMappers[].id`) differ on every server: never write them
+    // (the ones the file declares itself are put back by `restore_missing_declared`).
+    crate::utils::strip_nested_server_ids(&mut enriched_raw);
+
     // Keycloak masks some stored secrets: keep what the user declared instead of the mask.
     restore_masked_values(&mut enriched_raw, local_val_before_sub);
     // Never drop what the user declared: write-only fields and references applied in a later

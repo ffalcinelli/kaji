@@ -192,15 +192,19 @@ impl WorkspaceMeta {
 
 /// Checks that a workspace written for `workspace` can be applied to a server running `server`.
 ///
+/// `pending` lists the migration rules (`kaji migrate`) that would still change workspace files
+/// between the two versions.
+///
 /// Returns the warnings to show. Fails when the server is older than the workspace (downgrades
-/// are not supported) or older than [`MIN_SUPPORTED`], unless `allow_mismatch` is set, in which
-/// case those problems are returned as warnings too.
+/// are not supported), older than [`MIN_SUPPORTED`], or newer with pending migrations, unless
+/// `allow_mismatch` is set, in which case those problems are returned as warnings too.
 ///
 /// # Errors
 /// Returns an error describing the incompatibility, with a hint.
 pub fn check_compatibility(
     server: Option<KeycloakVersion>,
     workspace: Option<KeycloakVersion>,
+    pending: &[&str],
     allow_mismatch: bool,
 ) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
@@ -229,8 +233,20 @@ pub fn check_compatibility(
 
     match workspace {
         None => warnings.push(format!(
-            "The workspace does not record which Keycloak version its files target: add `keycloakVersion: \"{}\"` to {} (or run `kaji inspect`) to enable version checks",
-            server, WORKSPACE_FILE
+            "The workspace does not record which Keycloak version its files target, so they cannot be checked for changes between versions: run `kaji migrate --from <version the files were exported from> --to {}` (or `kaji inspect`)",
+            server
+        )),
+        Some(ws) if ws < server && !pending.is_empty() => problems.push((
+            format!(
+                "The workspace targets Keycloak {} and the server runs {}: workspace files need migrating ({})",
+                ws,
+                server,
+                pending.join(", ")
+            ),
+            format!(
+                "Hint: run `kaji migrate --to {}` to update them the way Keycloak's own upgrade does, or pass --allow-version-mismatch to continue at your own risk",
+                server
+            ),
         )),
         Some(ws) if ws.same_release_line(&server) => {}
         Some(ws) if ws < server => warnings.push(format!(
@@ -343,7 +359,7 @@ mod tests {
     #[test]
     fn compatibility_rules() {
         let check = |server: Option<&str>, ws: Option<&str>, allow: bool| {
-            check_compatibility(server.map(v), ws.map(v), allow)
+            check_compatibility(server.map(v), ws.map(v), &[], allow)
         };
         // Same release line: nothing to say.
         assert!(
@@ -354,7 +370,20 @@ mod tests {
         // Unknown server version: reported by the caller. Unknown workspace version: a warning.
         assert!(check(None, Some("26.8.0"), false).unwrap().is_empty());
         let w = check(Some("26.8.2"), None, false).unwrap();
-        assert!(w[0].contains("keycloakVersion: \"26.8.2\""), "{w:?}");
+        assert!(w[0].contains("kaji migrate --from"), "{w:?}");
+        // Server newer with files to migrate: an error, unless allowed.
+        let pending = ["basic-client-scope"];
+        let err =
+            check_compatibility(Some(v("26.8.2")), Some(v("24.0.5")), &pending, false).unwrap_err();
+        let msg = crate::utils::ui::format_error(&err);
+        assert!(msg.contains("need migrating (basic-client-scope)"), "{msg}");
+        assert!(msg.contains("kaji migrate --to 26.8.2"), "{msg}");
+        assert_eq!(
+            check_compatibility(Some(v("26.8.2")), Some(v("26.8.0")), &pending, true)
+                .unwrap()
+                .len(),
+            1
+        );
         // Server newer than the workspace: a warning.
         let w = check(Some("26.8.2"), Some("25.0.6"), false).unwrap();
         assert!(w[0].contains("targets Keycloak 25.0.6"), "{w:?}");

@@ -20,6 +20,8 @@ pub mod error;
 pub mod init;
 /// Inspection pipeline to bootstrap local configuration files.
 pub mod inspect;
+/// Migration of workspace files between Keycloak versions (`kaji migrate`).
+pub mod migrate;
 /// Strongly-typed representations of Keycloak resources.
 pub mod models;
 /// Diff calculation and drift planning.
@@ -389,7 +391,23 @@ pub async fn check_server_version(
     let recorded = version::WorkspaceMeta::read(workspace)
         .await?
         .and_then(|m| m.keycloak_version);
-    for warning in version::check_compatibility(server, recorded, cli.allow_version_mismatch)? {
+    // Migration rules that would still change files between the two versions.
+    let mut pending: Vec<&str> = Vec::new();
+    if let (Some(server), Some(recorded)) = (server, recorded) {
+        for change in migrate::plan_changes(workspace, &cli.realms, recorded, server)
+            .await
+            .context("Failed to check the workspace for pending migrations")?
+        {
+            for rule in change.rules {
+                if !pending.contains(&rule) {
+                    pending.push(rule);
+                }
+            }
+        }
+    }
+    for warning in
+        version::check_compatibility(server, recorded, &pending, cli.allow_version_mismatch)?
+    {
         eprintln!("{} {}", utils::ui::WARN, style(warning).yellow());
     }
     Ok(())
@@ -661,6 +679,52 @@ async fn handle_drift(
     Ok(())
 }
 
+async fn handle_migrate(
+    cli: &Cli,
+    profile: Option<&Profile>,
+    workspace: &std::path::Path,
+    to: Option<&str>,
+    from: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+) -> Result<()> {
+    let parse = |flag: &str, raw: &str| -> Result<version::KeycloakVersion> {
+        raw.parse()
+            .context("Hint: use a version such as 26.8.2")
+            .with_context(|| format!("Invalid {}", flag))
+    };
+    let from = from.map(|raw| parse("--from", raw)).transpose()?;
+    let to = match to {
+        Some(raw) => parse("--to", raw)?,
+        None => {
+            if cli.server.is_none() && profile.is_none() {
+                return Err(anyhow::anyhow!(
+                    "Hint: pass --to <version>, or connection settings (--server, --profile) to migrate to the server's version"
+                ))
+                .context("No target Keycloak version");
+            }
+            check_credentials_presence(cli, profile)?;
+            let client = init_client(cli, profile).await?;
+            client
+                .server_version()
+                .await
+                .context("Hint: pass --to <version>")
+                .context("Could not detect the target Keycloak version")?
+        }
+    };
+    migrate::run(migrate::MigrateArgs {
+        workspace_dir: workspace.to_path_buf(),
+        realms: &cli.realms,
+        from,
+        to,
+        dry_run,
+        yes,
+        ui: Arc::new(crate::utils::ui::DialoguerUi::new()),
+    })
+    .await?;
+    Ok(())
+}
+
 async fn handle_cli(workspace: &std::path::Path) -> Result<()> {
     cli::run(
         workspace.to_path_buf(),
@@ -754,6 +818,7 @@ pub async fn run_app(cli: Cli) -> Result<()> {
         Commands::Apply { workspace, .. } => workspace.clone(),
         Commands::Plan { workspace, .. } => workspace.clone(),
         Commands::Drift { workspace, .. } => workspace.clone(),
+        Commands::Migrate { workspace, .. } => workspace.clone(),
         Commands::Cli { workspace } => workspace.clone(),
         Commands::Clean { workspace, .. } => workspace.clone(),
         Commands::Init { .. } => None,
@@ -818,6 +883,24 @@ pub async fn run_app(cli: Cli) -> Result<()> {
         }
         Commands::Drift { verbose, .. } => {
             handle_drift(&cli, profile.as_ref(), &workspace, *verbose).await?;
+        }
+        Commands::Migrate {
+            to,
+            from,
+            dry_run,
+            yes,
+            ..
+        } => {
+            handle_migrate(
+                &cli,
+                profile.as_ref(),
+                &workspace,
+                to.as_deref(),
+                from.as_deref(),
+                *dry_run,
+                *yes,
+            )
+            .await?;
         }
         Commands::Cli { .. } => {
             handle_cli(&workspace).await?;

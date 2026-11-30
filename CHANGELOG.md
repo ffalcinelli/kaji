@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Secrets file isolation**: a `.secrets` file in the current directory no longer pollutes the process environment (#244).
 
 ### Fixed
+- **Portable workspaces**: server IDs nested in resources (protocol mapper IDs, a realm's default role, ...) are no longer exported, compared or written back. They made every resource with protocol mappers look changed on another server.
+- `inspect` no longer copies identity providers into `realm.yaml` (Keycloak 24-25 return them in the realm too); identity providers' server-computed `types` (Keycloak 26.5+) are not exported or compared.
 - **Keycloak 24 flow executions**: updating an execution sent a `priority`, which Keycloak 24 rejects (`400`); the declared order is now applied with `raise-priority` there.
 - `--prune` no longer deletes the `kc-admin-api` client scope that Keycloak 26.8.2 creates in every realm.
 - **Cross-realm cache leak**: realm clients cloned from one client shared the resource cache, so a run with several realms could read another realm's authentication flows and authenticator configs.
@@ -23,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Secrets files are no longer silently treated as empty on I/O errors (#241).
 
 ### Added
+- **`kaji migrate`**: rewrites a workspace for a newer Keycloak version the way Keycloak's own upgrade changes an existing realm (9 rules from 25.0 to 26.8.2, e.g. the `basic` client scope, `hideOnLogin`, `kc-admin-api`), base files and profile overlays separately, with `--dry-run`. `plan`, `drift` and `apply` refuse a workspace that still needs migrating. Each rule is verified by upgrading a realm in place (`scripts/migration-check.sh`, run in CI for 24.0→25.0, 25.0→26.0, 26.0→26.8.2 and 24.0→26.8.2): the migrated workspace shows no drift.
 - **Keycloak version awareness**: kaji supports Keycloak 24 and later, and is tested on 24.0, 25.0, 26.0 and 26.8.2 (live CI matrix). `inspect` records the server version in `kaji.workspace.yaml`. `plan`, `drift` and `apply` compare it with the server's: they warn when the server is newer and refuse downgrades or servers older than 24 (`--allow-version-mismatch` overrides). The server version is read from `/admin/serverinfo`, or set with `--keycloak-version` / `KAJI_KEYCLOAK_VERSION` / `keycloak_version` in profiles and `kaji.toml`.
 - A failed user list names the realm's enabled user federation providers: Keycloak 26.0 and older answer `400` for the whole list when an LDAP server is unreachable.
 - **Explicit errors** (#245): typed `HttpError`s name the method and URL of every failed request, independent failures are aggregated and rendered as a tree with hints, and `validate` reports every problem at once with its file.

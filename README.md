@@ -282,7 +282,8 @@ Before talking to the server, `plan`, `drift` and `apply` compare that version w
 | Server vs. workspace | Result |
 | :--- | :--- |
 | Same `major.minor` | OK |
-| Server newer | Warning: review the plan for settings that changed between the versions |
+| Server newer, files need migrating | Error: run `kaji migrate` (see below) |
+| Server newer, nothing to migrate | Warning: review the plan for settings that changed between the versions |
 | Server older | Error: downgrades are not supported |
 | Server older than 24 | Error: unsupported version |
 | Workspace version unknown | Warning, with how to record it |
@@ -293,6 +294,31 @@ Before talking to the server, `plan`, `drift` and `apply` compare that version w
 Differences kaji handles for you:
 - On Keycloak 24, execution priorities cannot be set directly, so the declared order of flow executions is applied by moving executions up one position at a time.
 - Built-in client scopes added by newer versions (`basic`, `organization`, `kc-admin-api`, ...) are never pruned.
+- Server-assigned IDs nested in resources (protocol mapper IDs, a realm's default role, ...) are not exported or compared, so a workspace is portable between servers.
+
+#### Migrating a workspace to a newer Keycloak
+
+When Keycloak is upgraded, its own database migration changes existing realms: for example, clients get the new `basic` scope in 25.0. A workspace exported before the upgrade does not have these changes, and applying it would undo them (tokens without `sub`, admin clients without the admin API audience, ...). `kaji migrate` rewrites the workspace files the same way Keycloak's upgrade changes the server:
+
+```bash
+kaji migrate --to 26.8.2 --dry-run   # show the changes
+kaji migrate --to 26.8.2             # rewrite the files and record 26.8.2 in kaji.workspace.yaml
+kaji migrate --profile prod          # target the version of the profile's server
+```
+
+| Since | Rule | Change |
+| :--- | :--- | :--- |
+| 25.0.0 | `basic-client-scope` | OpenID Connect clients (except bearer-only) get the `basic` default client scope |
+| 26.0.0 | `realm-identity-providers` | `identityProviders` are no longer part of `realm.yaml` (they live in `identity-providers/`) |
+| 26.0.0 | `idp-hide-on-login` | IdP `config.hideOnLoginPage` becomes `hideOnLogin` |
+| 26.0.0 | `admin-clients-lightweight-tokens` | `admin-cli` and `security-admin-console` use full scope and lightweight access tokens |
+| 26.5.0 | `idp-update-profile-first-login-mode` | IdP `updateProfileFirstLoginMode` is removed |
+| 26.6.0 | `browser-organization-flow` | The built-in `browser` flow runs the `Organization` sub-flow |
+| 26.7.0 | `required-action-priorities` | Configure OTP and Update Password move after Verify Email (default priorities only) |
+| 26.7.0 | `realm-admin-organization-roles` | `realm-admin` includes the organization management roles |
+| 26.8.2 | `kc-admin-api-scope` | `admin-cli` and `security-admin-console` get the `kc-admin-api` scope |
+
+`--from` defaults to the version in `kaji.workspace.yaml`. Base files and profile overlays are migrated separately. Only files a rule changes are rewritten; their keys are sorted, and comments are not kept. Every rule is verified by upgrading a realm in place (`scripts/migration-check.sh FROM TO`): after `kaji migrate`, `kaji drift` against the upgraded server reports no change.
 
 ---
 
@@ -389,6 +415,13 @@ kaji drift --profile prod
 
 # Show full resource diffs for configuration drift
 kaji drift --verbose
+```
+
+### `migrate`
+Rewrites the workspace files for a newer Keycloak version, the way Keycloak's own upgrade changes an existing realm (see [Migrating a workspace to a newer Keycloak](#migrating-a-workspace-to-a-newer-keycloak)). `--to` defaults to the connected server's version, `--from` to `kaji.workspace.yaml`.
+```bash
+kaji migrate --to 26.8.2 --dry-run
+kaji migrate --from 24.0.5 --to 26.8.2 --yes
 ```
 
 ### `clean`

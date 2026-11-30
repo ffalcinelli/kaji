@@ -570,8 +570,11 @@ pub fn print_resource_diff<T: Serialize>(
     partial_updates: bool,
 ) -> Result<bool> {
     let mut new_val = serde_json::to_value(new)?;
+    // Nested server IDs (protocol mappers, a realm's default role, ...) differ on every server.
+    crate::utils::strip_nested_server_ids(&mut new_val);
     let old_yaml = if let Some(o) = old {
         let mut val = serde_json::to_value(o)?;
+        crate::utils::strip_nested_server_ids(&mut val);
         // Keycloak never returns some stored secrets: they cannot be compared, so the local
         // value is shown as masked too instead of reporting a permanent change.
         mask_like_remote(&val, &mut new_val);

@@ -254,6 +254,48 @@ fn sort_array(arr: &mut [serde_json::Value]) {
     }
 }
 
+/// Keys of server-assigned identifiers that are environment specific.
+pub const NESTED_SERVER_ID_KEYS: &[&str] = &["id", "containerId"];
+
+/// Removes server identifiers ([`NESTED_SERVER_ID_KEYS`]) from every object nested inside
+/// `value`, e.g. `protocolMappers[].id` or a realm's `defaultRole.id`. The top level is left to
+/// each resource type (`KeycloakResource::clear_metadata`): components keep their `id`, which
+/// child components reference in `parentId`.
+pub fn strip_nested_server_ids(value: &mut serde_json::Value) {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for key in NESTED_SERVER_ID_KEYS {
+                    map.remove(*key);
+                }
+                map.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    // `value` is one resource: its own keys are kept.
+    if let serde_json::Value::Object(map) = value {
+        map.values_mut().for_each(strip);
+    }
+}
+
+/// Serializes a resource for a workspace file: nested server IDs removed (they differ on every
+/// server), secrets replaced by placeholders (collected into `secrets`), keys sorted.
+///
+/// # Errors
+/// Returns an error if the value cannot be serialized.
+pub fn to_export_yaml<T: Serialize>(
+    value: &T,
+    prefix: &str,
+    secrets: &mut std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<String> {
+    let mut json_value =
+        serde_json::to_value(value).context("Failed to serialize to JSON value")?;
+    strip_nested_server_ids(&mut json_value);
+    to_sorted_yaml_with_secrets(&json_value, prefix, secrets)
+}
+
 pub fn to_sorted_yaml_with_secrets<T: Serialize>(
     value: &T,
     prefix: &str,
@@ -576,6 +618,34 @@ mod tests {
                 { "alias": "z", "name": "a" }
             ])
         );
+    }
+
+    #[test]
+    fn test_strip_nested_server_ids() -> anyhow::Result<()> {
+        let mut val = serde_json::json!({
+            "id": "top", "clientId": "app",
+            "protocolMappers": [{"id": "m1", "name": "Client ID", "config": {"id": "kept?"}}],
+            "defaultRole": {"id": "r1", "containerId": "realm-1", "name": "default-roles-x"}
+        });
+        strip_nested_server_ids(&mut val);
+        assert_eq!(
+            val,
+            serde_json::json!({
+                "id": "top", "clientId": "app",
+                "protocolMappers": [{"name": "Client ID", "config": {}}],
+                "defaultRole": {"name": "default-roles-x"}
+            })
+        );
+        let mut secrets = std::collections::BTreeMap::new();
+        let yaml = to_export_yaml(
+            &serde_json::json!({"id": "top", "protocolMappers": [{"id": "m1", "name": "n"}]}),
+            "P",
+            &mut secrets,
+        )?;
+        // No message with the YAML: export output may hold secrets, and must not be logged.
+        assert!(yaml.contains("id: top"));
+        assert!(!yaml.contains("m1"));
+        Ok(())
     }
 
     #[test]
