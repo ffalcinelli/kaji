@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.0.5] - 2026-11-30
 ### Security
 - **No retried POST/DELETE after gateway errors**: HTTP 502/504 and connection failures are only retried for idempotent requests (GET, HEAD, PUT). A gateway error may arrive after Keycloak processed the request, and repeating a POST could e.g. add a flow execution twice. 429/503 are still retried for every method.
 - **No insecure HTTP client fallback**: when the HTTP client cannot be built, requests fail with the reason instead of falling back to a client without the HTTPS-only policy and timeout.
