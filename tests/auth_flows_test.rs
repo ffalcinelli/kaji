@@ -188,12 +188,12 @@ topLevel: false
     let resolver: Arc<dyn SecretResolver> = Arc::new(EnvResolver::new(HashMap::new()));
 
     let ctx = kaji::apply::ApplyContext {
-        client: &client,
+        client: client.clone(),
         workspace_dir: realm_dir.clone(),
         secrets_path: Arc::new(realm_dir.join(".secrets")),
         resolver,
         planned_files: Arc::new(None),
-        realm_name: "test-realm",
+        realm_name: "test-realm".into(),
         profile: None,
         review: false,
         ui,
@@ -332,12 +332,12 @@ authenticationExecutions:
     let resolver: Arc<dyn SecretResolver> = Arc::new(EnvResolver::new(HashMap::new()));
 
     let ctx = kaji::apply::ApplyContext {
-        client: &client,
+        client: client.clone(),
         workspace_dir: realm_dir.clone(),
         secrets_path: Arc::new(realm_dir.join(".secrets")),
         resolver,
         planned_files: Arc::new(None),
-        realm_name: "test-realm",
+        realm_name: "test-realm".into(),
         profile: None,
         review: false,
         ui,

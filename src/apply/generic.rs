@@ -90,8 +90,7 @@ where
     tiers
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn apply_resources<T>(ctx: crate::apply::ApplyContext<'_>) -> Result<()>
+pub async fn apply_resources<T>(ctx: crate::apply::ApplyContext) -> Result<()>
 where
     T: KeycloakResource
         + ResourceMeta
@@ -104,18 +103,16 @@ where
         + 'static,
 {
     let crate::apply::ApplyContext {
-        client,
-        workspace_dir,
-        secrets_path,
-        resolver,
-        planned_files,
-        realm_name,
-        profile,
-        review,
-        ui,
+        ref client,
+        ref workspace_dir,
+        ref planned_files,
+        ref realm_name,
+        ref profile,
+        ref ui,
         yes,
         prune,
-        prompt_mutex,
+        ref prompt_mutex,
+        ..
     } = ctx;
 
     let resources_dir = workspace_dir.join(T::DIR_NAME);
@@ -165,15 +162,20 @@ where
         let mut set = JoinSet::new();
 
         for path in tier_files {
-            let client = client.clone();
+            let crate::apply::ApplyContext {
+                client,
+                secrets_path,
+                resolver,
+                realm_name,
+                profile,
+                review,
+                ui,
+                yes,
+                prompt_mutex,
+                ..
+            } = ctx.clone();
             let existing_map = Arc::clone(&existing_map);
-            let resolver = Arc::clone(&resolver);
-            let realm_name = realm_name.to_string();
-            let profile = profile.clone();
-            let ui = Arc::clone(&ui);
             let pb = pb.clone();
-            let secrets_path = Arc::clone(&secrets_path);
-            let prompt_mutex = Arc::clone(&prompt_mutex);
 
             set.spawn(async move {
                 let file_context = path.display().to_string();

@@ -50,7 +50,7 @@ fn without_keys(val: &Value, keys: &[&str]) -> Value {
 /// Stage 0: creates or updates the realm, deferring flow bindings to flows that do not exist yet.
 ///
 /// Returns `None` when there is no `realm.yaml` to apply (missing or excluded by the plan).
-pub async fn apply_realm(ctx: crate::apply::ApplyContext<'_>) -> Result<Option<PendingRealm>> {
+pub async fn apply_realm(ctx: crate::apply::ApplyContext) -> Result<Option<PendingRealm>> {
     let crate::apply::ApplyContext {
         client,
         workspace_dir,
@@ -63,6 +63,8 @@ pub async fn apply_realm(ctx: crate::apply::ApplyContext<'_>) -> Result<Option<P
         prompt_mutex,
         ..
     } = ctx;
+    let client = &client;
+    let realm_name: &str = &realm_name;
 
     let realm_path = crate::utils::yaml::find_realm_file(&workspace_dir).await;
     if let Some(plan) = &*planned_files
@@ -175,7 +177,7 @@ pub async fn apply_realm(ctx: crate::apply::ApplyContext<'_>) -> Result<Option<P
 
 /// Final stage: applies deferred flow bindings and offers to sync Keycloak's enrichment locally.
 pub async fn finish_realm(
-    ctx: crate::apply::ApplyContext<'_>,
+    ctx: crate::apply::ApplyContext,
     pending: Option<PendingRealm>,
 ) -> Result<()> {
     let Some(pending) = pending else {
@@ -192,6 +194,8 @@ pub async fn finish_realm(
         prompt_mutex,
         ..
     } = ctx;
+    let client = &client;
+    let realm_name: &str = &realm_name;
 
     if !pending.deferred_bindings.is_empty() {
         let current = client
