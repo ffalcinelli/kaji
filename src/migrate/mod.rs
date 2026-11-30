@@ -424,6 +424,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn records_the_version_when_no_file_changes() {
+        // A patch upgrade without rules: the user confirms recording the new version.
+        let dir = workspace();
+        let ui = MockUi::new();
+        ui.confirms.lock().unwrap().push(true);
+        let changed = run(MigrateArgs {
+            workspace_dir: dir.path().to_path_buf(),
+            realms: &[],
+            from: Some(v("26.8.0")),
+            to: v("26.8.1"),
+            dry_run: false,
+            yes: false,
+            ui: Arc::new(ui),
+        })
+        .await
+        .unwrap();
+        assert_eq!(changed, 0);
+        let meta = WorkspaceMeta::read(dir.path()).await.unwrap().unwrap();
+        assert_eq!(meta.keycloak_version, Some(v("26.8.1")));
+    }
+
+    #[tokio::test]
+    async fn empty_overlays_are_left_alone() {
+        let dir = workspace();
+        write(&dir.path().join("demo/realm.prod.yaml"), "");
+        write(&dir.path().join("demo/clients/broker.prod.yaml"), "");
+        let changes = plan_changes(dir.path(), &[], v("24.0.5"), v("26.8.2"))
+            .await
+            .unwrap();
+        let files: Vec<_> = changes.iter().map(|c| c.path.clone()).collect();
+        assert!(
+            files.contains(&dir.path().join("demo/realm.yaml")),
+            "{files:?}"
+        );
+        assert!(
+            !files.contains(&dir.path().join("demo/realm.prod.yaml"))
+                && !files.contains(&dir.path().join("demo/clients/broker.prod.yaml")),
+            "{files:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn requires_a_known_older_source_version() {
         let dir = workspace();
         let args = |from: Option<&str>, to: &str| MigrateArgs {

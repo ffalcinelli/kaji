@@ -274,10 +274,9 @@ pub fn strip_nested_server_ids(value: &mut serde_json::Value) {
             _ => {}
         }
     }
-    match value {
-        serde_json::Value::Object(map) => map.values_mut().for_each(strip),
-        serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
-        _ => {}
+    // `value` is one resource: its own keys are kept.
+    if let serde_json::Value::Object(map) = value {
+        map.values_mut().for_each(strip);
     }
 }
 

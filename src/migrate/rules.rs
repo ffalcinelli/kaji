@@ -369,6 +369,31 @@ mod tests {
             json!({"alias": "corp", "hideOnLogin": true, "config": {"clientId": "kc"}})
         );
         assert!(!run("idp-hide-on-login", file).0);
+        // Older exports may hold a boolean; an unexpected value counts as not hidden. A
+        // `hideOnLogin` the file already declares wins.
+        for (old, hidden) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(1), false),
+        ] {
+            let (changed, file) = run(
+                "idp-hide-on-login",
+                json!({"alias": "corp", "config": {"hideOnLoginPage": old}}),
+            );
+            assert!(changed);
+            assert_eq!(
+                file,
+                json!({"alias": "corp", "hideOnLogin": hidden, "config": {}})
+            );
+        }
+        let (_, file) = run(
+            "idp-hide-on-login",
+            json!({"alias": "corp", "hideOnLogin": false, "config": {"hideOnLoginPage": "true"}}),
+        );
+        assert_eq!(
+            file,
+            json!({"alias": "corp", "hideOnLogin": false, "config": {}})
+        );
 
         let (changed, file) = run(
             "idp-update-profile-first-login-mode",
@@ -462,6 +487,17 @@ mod tests {
             ])
         );
         assert!(!run("realm-admin-organization-roles", file).0);
+        // Other realm-management roles, and a realm-admin file (or overlay) that does not
+        // declare its realm-management composites, are left alone.
+        for role in [
+            json!({"name": "manage-users", "composites": {"client": {"realm-management": []}}}),
+            json!({"name": "realm-admin", "composites": {"realm": ["offline_access"]}}),
+            json!({"name": "realm-admin", "description": "Admin"}),
+        ] {
+            let (changed, file) = run("realm-admin-organization-roles", role.clone());
+            assert!(!changed);
+            assert_eq!(file, role);
+        }
 
         let browser = json!({"alias": "browser", "builtIn": true, "authenticationExecutions": [
             {"authenticator": "auth-cookie", "priority": 10},
@@ -478,6 +514,16 @@ mod tests {
             .collect();
         assert_eq!(aliases, vec![json!(10), json!(25), json!(26), json!(30)]);
         assert!(!run("browser-organization-flow", file).0);
+        // A profile overlay of the built-in flow that does not declare executions.
+        let overlay = json!({"description": "prod browser"});
+        let mut file = overlay.clone();
+        let context = json!({"alias": "browser", "builtIn": true, "description": "prod browser"});
+        let rule = RULES
+            .iter()
+            .find(|r| r.id == "browser-organization-flow")
+            .unwrap();
+        assert!(!(rule.apply)(&mut file, &context));
+        assert_eq!(file, overlay);
         // A copy of the browser flow is the user's own.
         assert!(
             !run(

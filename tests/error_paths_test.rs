@@ -1109,6 +1109,91 @@ async fn unreachable_user_federation_is_named() {
     assert!(!msg.contains("403"), "{msg}");
 }
 
+/// A server that does not reveal its version (an admin without access to the server info) is
+/// not checked: plan, drift and apply warn and go on.
+#[tokio::test]
+async fn undetectable_server_version_is_not_checked() {
+    let url = start(vec![(
+        "GET /admin/serverinfo",
+        403,
+        json!({"error": "HTTP 403 Forbidden"}),
+    )])
+    .await;
+    let dir = tempdir().unwrap();
+    // A workspace from Keycloak 24 with a file the 25.0 rules would migrate.
+    fs::write(
+        dir.path().join(kaji::version::WORKSPACE_FILE),
+        "format: 1\nkeycloakVersion: 24.0.5\n",
+    )
+    .unwrap();
+    write(
+        &dir.path().join("r/clients/app.yaml"),
+        "clientId: app\ndefaultClientScopes:\n- email\n",
+    );
+    let workspace = dir.path().to_string_lossy().to_string();
+    let cli = kaji::args::Cli::try_parse_from_with_sources([
+        "kaji", "plan", "-w", &workspace, "--server", &url,
+    ])
+    .unwrap();
+    let c = client(url);
+    kaji::check_server_version(&cli, &c, dir.path())
+        .await
+        .unwrap();
+
+    // With the version set explicitly, the same workspace is refused.
+    c.set_server_version("26.8.2".parse().unwrap());
+    let err = kaji::check_server_version(&cli, &c, dir.path())
+        .await
+        .unwrap_err();
+    assert_contains(
+        &kaji::utils::ui::format_error(&err),
+        "kaji migrate --to 26.8.2",
+    );
+}
+
+/// Keycloak 26 computes an identity provider's `types` from its provider: the enrichment
+/// write-back never adds it to the file.
+#[tokio::test]
+async fn identity_provider_types_are_not_written_back() {
+    let url = start(vec![
+        (
+            "GET /admin/realms/r/identity-provider/instances",
+            200,
+            json!([{"alias": "corp", "providerId": "oidc", "internalId": "i1"}]),
+        ),
+        (
+            // kaji addresses identity providers by `internalId`, which Keycloak accepts in
+            // place of the alias (verified on 24.0 and 26.8.2).
+            "GET /admin/realms/r/identity-provider/instances/i1",
+            200,
+            // As returned by Keycloak 26.8.2.
+            json!({"alias": "corp", "internalId": "i1", "providerId": "oidc", "enabled": true,
+                   "config": {"clientId": "x"},
+                   "types": ["USER_AUTHENTICATION", "CLIENT_ASSERTION", "TRUST_MATERIAL",
+                             "EXCHANGE_EXTERNAL_TOKEN", "JWT_AUTHORIZATION_GRANT"]}),
+        ),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("identity-providers/corp.yaml");
+    write(
+        &file,
+        "alias: corp\nproviderId: oidc\nconfig:\n  clientId: x\n",
+    );
+    let c = client(url);
+    apply::generic::apply_resources::<kaji::models::IdentityProviderRepresentation>(ctx(
+        &c,
+        dir.path(),
+    ))
+    .await
+    .unwrap();
+    let written = fs::read_to_string(&file).unwrap();
+    // The enrichment was written back (`enabled`), without the computed `types`.
+    assert_contains(&written, "enabled: true");
+    assert!(!written.contains("types"), "{written}");
+    assert!(!written.contains("internalId"), "{written}");
+}
+
 #[tokio::test]
 async fn conflict_adoption_updates_the_existing_resource() {
     let url = conflict_server(
