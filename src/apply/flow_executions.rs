@@ -645,6 +645,69 @@ mod tests {
         assert_eq!(raises_after, 3, "{:?}", st.calls);
     }
 
+    /// A new flow lists no executions, so whether the server takes priorities is unknown until
+    /// they are added: they get the declared (or default) priorities, and since the server then
+    /// lists them, the Keycloak 24 reordering does nothing.
+    #[tokio::test]
+    async fn test_reconcile_new_flow_keeps_declared_priorities() {
+        let (url, state) = start(MockKeycloak {
+            built_in: false,
+            rows: vec![],
+            calls: vec![],
+        })
+        .await;
+        let c = client(url);
+        let desired = flow(json!([
+            {"authenticator": "auth-cookie", "requirement": "ALTERNATIVE", "priority": 5},
+            {"authenticator": "auth-otp-form", "requirement": "REQUIRED"}
+        ]));
+        reconcile(&c, &desired, "flow-id").await.unwrap();
+        let st = state.lock().unwrap();
+        let priorities: Vec<_> = st
+            .rows
+            .iter()
+            .map(|r| (r["providerId"].clone(), r["priority"].clone()))
+            .collect();
+        assert_eq!(
+            priorities,
+            vec![
+                (json!("auth-cookie"), json!(5)),
+                (json!("auth-otp-form"), json!(20))
+            ]
+        );
+        assert!(
+            !st.calls.iter().any(|c| c.ends_with("/raise-priority")),
+            "{:?}",
+            st.calls
+        );
+    }
+
+    /// Keycloak 24: a move Keycloak refuses names the execution and the flow.
+    #[tokio::test]
+    async fn test_reconcile_reports_a_failed_move() {
+        let (url, _state) = start(MockKeycloak {
+            built_in: false,
+            rows: vec![
+                json!({"id": "cookie", "providerId": "auth-cookie", "requirement": "ALTERNATIVE", "index": 0, "level": 0}),
+                // Removed by someone else meanwhile: the mock answers 404 to moving it.
+                json!({"id": "gone", "providerId": "auth-otp-form", "requirement": "REQUIRED", "level": 0}),
+            ],
+            calls: vec![],
+        })
+        .await;
+        let c = client(url);
+        let desired = flow(json!([
+            {"authenticator": "auth-otp-form", "requirement": "REQUIRED"},
+            {"authenticator": "auth-cookie", "requirement": "ALTERNATIVE"}
+        ]));
+        let err = reconcile(&c, &desired, "flow-id").await.unwrap_err();
+        assert!(crate::error::is_not_found(&err), "{err:#}");
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("Failed to move"), "{msg}");
+        assert!(msg.contains("auth-otp-form"), "{msg}");
+        assert!(msg.contains("in flow 'f'"), "{msg}");
+    }
+
     #[tokio::test]
     async fn test_reconcile_built_in_flow_only_updates_requirements() {
         let (url, state) = start(MockKeycloak {

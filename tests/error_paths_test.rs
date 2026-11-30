@@ -1082,9 +1082,31 @@ async fn unreachable_user_federation_is_named() {
     assert_contains(&msg, "Hint: check that the Keycloak server can reach");
 
     // Without federation providers the error is left as is.
-    let c = client(start(vec![users_error]).await);
+    let c = client(start(vec![users_error.clone()]).await);
     let msg = format!("{:#}", c.get_users().await.unwrap_err());
     assert!(!msg.contains("federation"), "{msg}");
+
+    // If the components cannot be listed either (an admin without view-realm), the user list
+    // error is still the one reported.
+    let c = client(
+        start(vec![
+            users_error,
+            (
+                "GET /admin/realms/r/components",
+                403,
+                json!({"error": "HTTP 403 Forbidden"}),
+            ),
+        ])
+        .await,
+    );
+    let err = c.get_users().await.unwrap_err();
+    assert_eq!(
+        kaji::error::http_status(&err),
+        Some(reqwest::StatusCode::BAD_REQUEST)
+    );
+    let msg = format!("{:#}", err);
+    assert_contains(&msg, "Cannot parse the JSON");
+    assert!(!msg.contains("403"), "{msg}");
 }
 
 #[tokio::test]

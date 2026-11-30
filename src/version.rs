@@ -273,8 +273,9 @@ pub fn check_compatibility(
         .into_iter()
         .map(|(msg, hint)| anyhow::anyhow!(hint).context(msg))
         .collect();
-    crate::error::MultiError::into_result_with_noun(errors, "version problems found")?;
-    Ok(warnings)
+    // `problems` is not empty, so this is an error.
+    crate::error::MultiError::into_result_with_noun(errors, "version problems found")
+        .map(|()| warnings)
 }
 
 #[cfg(test)]
@@ -291,6 +292,8 @@ mod tests {
         assert_eq!(v("24.0.5.redhat-00001"), KeycloakVersion::new(24, 0, 5));
         assert_eq!(v("26.0.0-SNAPSHOT"), KeycloakVersion::new(26, 0, 0));
         assert_eq!(v("26.1"), KeycloakVersion::new(26, 1, 0));
+        // A suffix ends the version: later numbers are not the patch level.
+        assert_eq!(v("26.1-rc1.3"), KeycloakVersion::new(26, 1, 0));
         assert_eq!(v(" 25 "), KeycloakVersion::new(25, 0, 0));
         assert!("".parse::<KeycloakVersion>().is_err());
         assert!("nightly".parse::<KeycloakVersion>().is_err());
@@ -330,6 +333,27 @@ mod tests {
         std::fs::write(dir.path().join(WORKSPACE_FILE), "format: 99\n").unwrap();
         let err = WorkspaceMeta::read(dir.path()).await.unwrap_err();
         assert!(format!("{:#}", err).contains("only understands format 1"));
+
+        std::fs::write(
+            dir.path().join(WORKSPACE_FILE),
+            "format: 1\nkeycloakVersion: [26, 8]\n",
+        )
+        .unwrap();
+        let err = WorkspaceMeta::read(dir.path()).await.unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("Failed to parse"), "{msg}");
+        assert!(msg.contains("expected a Keycloak version string"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn unreadable_workspace_meta_is_reported() {
+        // Only a missing file means "no metadata"; other read errors are reported.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(WORKSPACE_FILE)).unwrap();
+        let err = WorkspaceMeta::read(dir.path()).await.unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(msg.contains("Failed to read"), "{msg}");
+        assert!(msg.contains(WORKSPACE_FILE), "{msg}");
     }
 
     #[test]
@@ -375,6 +399,12 @@ mod tests {
         // Unsupported server.
         let err = check(Some("23.0.7"), Some("23.0.7"), false).unwrap_err();
         assert!(format!("{:#}", err).contains("Keycloak 23.0.7 is not supported"));
+        // Every problem is reported at once.
+        let err = check(Some("23.0.7"), Some("26.8.2"), false).unwrap_err();
+        let msg = crate::utils::ui::format_error(&err);
+        assert!(msg.contains("2 version problems found"), "{msg}");
+        assert!(msg.contains("23.0.7 is not supported"), "{msg}");
+        assert!(msg.contains("server runs the older 23.0.7"), "{msg}");
         // Newer than verified: a warning.
         let w = check(Some("27.0.0"), Some("27.0.0"), false).unwrap();
         assert!(w[0].contains("newer than the latest version"), "{w:?}");
